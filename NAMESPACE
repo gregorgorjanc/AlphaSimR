@@ -31,6 +31,7 @@ export(genicVarA)
 export(genicVarAA)
 export(genicVarD)
 export(genicVarG)
+export(genicVarN)
 export(getGenMap)
 export(getNumThreads)
 export(getPed)
@@ -47,6 +48,7 @@ export(isMale)
 export(isMapPop)
 export(isMultiPop)
 export(isNamedMapPop)
+export(isOpenMPAvailable)
 export(isPop)
 export(isRawPop)
 export(makeCross)
@@ -61,6 +63,7 @@ export(mergeMultiPops)
 export(mergePops)
 export(mutate)
 export(nInd)
+export(nd)
 export(newEmptyMultiPop)
 export(newEmptyPop)
 export(newMapPop)
@@ -105,18 +108,21 @@ export(smithHazel)
 export(solveMKM)
 export(solveMVM)
 export(solveRRBLUP)
+export(solveRRBLUP2)
 export(solveRRBLUPMK)
 export(solveRRBLUPMV)
 export(solveRRBLUP_EM)
 export(solveRRBLUP_EM2)
 export(solveRRBLUP_EM3)
 export(solveUVM)
+export(unnameMultiPop)
 export(usefulness)
 export(varA)
 export(varAA)
 export(varD)
 export(varEBV)
 export(varG)
+export(varN)
 export(varP)
 export(writePlink)
 export(writeRecords)
@@ -138,33 +144,43 @@ exportClasses(TraitADG)
 exportClasses(TraitAE)
 exportClasses(TraitAEG)
 exportClasses(TraitAG)
+exportMethods(mutate)
 import(Rcpp)
 importFrom(R6,R6Class)
 importFrom(Rdpack,reprompt)
-importFrom(methods,.hasSlot)
-importFrom(methods,classLabel)
-importFrom(methods,is)
-importFrom(methods,new)
-importFrom(methods,show)
-importFrom(methods,slot)
-importFrom(methods,validObject)
-importFrom(stats,aggregate)
-importFrom(stats,coef)
-importFrom(stats,cov2cor)
-importFrom(stats,dnorm)
-importFrom(stats,lm)
-importFrom(stats,model.matrix)
-importFrom(stats,na.omit)
-importFrom(stats,pnorm)
-importFrom(stats,qgamma)
-importFrom(stats,qnorm)
-importFrom(stats,rbinom)
-importFrom(stats,rnorm)
-importFrom(stats,rpois)
-importFrom(stats,runif)
-importFrom(stats,var)
-importFrom(utils,combn)
-importFrom(utils,packageDescription)
-importFrom(utils,read.table)
-importFrom(utils,write.table)
+importFrom(methods,
+  .hasSlot,
+  classLabel,
+  is,
+  new,
+  show,
+  slot,
+  validObject
+)
+importFrom(stats,
+  aggregate,
+  coef,
+  cov2cor,
+  dnorm,
+  integrate,
+  lm,
+  model.matrix,
+  na.omit,
+  pnorm,
+  qgamma,
+  qnorm,
+  rbinom,
+  rnorm,
+  rpois,
+  runif,
+  setNames,
+  uniroot,
+  var
+)
+importFrom(utils,
+  combn,
+  packageDescription,
+  read.table,
+  write.table
+)
 useDynLib(AlphaSimR, .registration = TRUE)

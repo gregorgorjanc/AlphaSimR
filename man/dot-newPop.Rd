@@ -41,7 +41,9 @@
 
 \item{hist}{optional recombination history}
 
-\item{simParam}{an object of \code{\link{SimParam}}}
+\item{simParam}{an object of class \code{\link{SimParam}}. If
+\code{NULL}, the function uses the object named \code{SP} from the
+global environment.}
 
 \item{nThreads}{number of threads to use if OpenMP is available.
 If \code{NULL}, the number is obtained from \code{simParam$nThreads}.}
@@ -54,6 +56,6 @@ Returns an object of \code{\link{Pop-class}}
 }
 \description{
 Creates a new \code{\link{Pop-class}} from an object of
-of the Pop superclass.
+the Pop superclass.
 }
 \keyword{internal}

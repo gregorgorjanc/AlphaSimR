@@ -3,7 +3,7 @@
 #' @description
 #' Writes a Pop-class to PLINK PED and MAP files. The arguments 
 #' for this function were chosen for consistency with 
-#' \code{\link{RRBLUP2}}. The base pair coordinate will the locus
+#' \code{\link{RRBLUP2}}. The base pair coordinate will be the locus
 #' position as stored in AlphaSimR and not an actual base pair 
 #' position. This is because AlphaSimR doesn't track base pair 
 #' positions, only relative positions for the loci used in the 
@@ -21,7 +21,9 @@
 #' @param useQtl should QTL genotypes be used instead of a SNP chip. 
 #' If TRUE, snpChip specifies which trait's QTL to use, and thus these 
 #' QTL may not match the QTL underlying the phenotype supplied in traits.
-#' @param simParam an object of \code{\link{SimParam}}
+#' @param simParam an object of class \code{\link{SimParam}}. If
+#' \code{NULL}, the function uses the object named \code{SP} from the
+#' global environment.
 #' @param nThreads number of threads to use if OpenMP is available.
 #' If \code{NULL}, the number is obtained from \code{simParam$nThreads}.
 #' @param ... additional arguments if using a function for 

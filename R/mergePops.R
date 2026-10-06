@@ -30,8 +30,8 @@
 mergePops = function(popList){
   if(is(popList,"MultiPop")){
     for(i in seq_len(length(popList@pops))){
-      if(is(popList@pops[i],"MultiPop")){
-        popList@pops[i] = mergePops(popList@pops[i])
+      if(is(popList@pops[[i]],"MultiPop")){
+        popList@pops[[i]] = mergePops(popList@pops[[i]])
       }
     }
     popList = popList@pops
@@ -44,18 +44,24 @@ mergePops = function(popList){
     popList = popList[-remove]
     classes = classes[-remove]
   }
-  stopifnot(all(classes=="Pop"))
+  if(!all(classes=="Pop")){
+    stop("All populations must be a Pop")
+  }
 
   #nChr
   nChr = do.call("c",lapply(popList,
                             function(x) x@nChr))
-  stopifnot(all(nChr==nChr[1]))
+  if(!all(nChr==nChr[1])){
+    stop("nChr does not match between populations")
+  }
   nChr = nChr[1]
 
   #ploidy
   ploidy = do.call("c",lapply(popList,
                               function(x) x@ploidy))
-  stopifnot(all(ploidy==ploidy[1]))
+  if(!all(ploidy==ploidy[1])){
+    stop("ploidy does not match between populations")
+  }
   ploidy = ploidy[1]
 
   #nLoci
@@ -63,7 +69,9 @@ mergePops = function(popList){
                              function(x){
                                all(x@nLoci==popList[[1]]@nLoci)
                              }))
-  stopifnot(all(nLoci))
+  if(!all(nLoci)){
+    stop("nLoci does not match between populations")
+  }
   nLoci = popList[[1]]@nLoci
 
   #id
@@ -92,12 +100,16 @@ mergePops = function(popList){
                          function(x) x@fixEff))
 
   #misc
-  tmp = sapply(popList, function(x) length(x@misc))
-  if(!all(tmp == tmp[1])) {
+  # vapply rather than sapply, which returns a list for an empty popList,
+  # and the count is held separately because tmp is reused for the names
+  # below. Unnamed misc entries have NULL names, so taking the count from
+  # the names dropped every unnamed misc element.
+  nMisc = vapply(popList, function(x) length(x@misc), integer(1))
+  if(!all(nMisc == nMisc[1])) {
     warning("number of misc elements differs - setting misc to an empty list!")
     misc = list()
   } else {
-    if(tmp[1]>0) {
+    if(nMisc[1]>0) {
       tmp = lapply(popList, function(x) names(x@misc))
       allMatch = TRUE
       if(length(tmp)>1){
@@ -109,8 +121,8 @@ mergePops = function(popList){
         }
       }
       if(allMatch){
-        misc = vector("list", length=length(tmp[[1]]))
-        for(i in seq_len(length(tmp[[1]]))){
+        misc = vector("list", length=nMisc[1])
+        for(i in seq_len(nMisc[1])){
           miscTmp = lapply(popList, function(x) x@misc[[i]])
           if (is.matrix(miscTmp[[1]])) {
             misc[[i]] = do.call("rbind", miscTmp)
@@ -136,12 +148,23 @@ mergePops = function(popList){
   #nTraits
   nTraits = do.call("c",lapply(popList,
                                function(x) x@nTraits))
-  stopifnot(all(nTraits==nTraits[1]))
+  if(!all(nTraits==nTraits[1])){
+    stop("nTraits does not match between populations")
+  }
   nTraits = nTraits[1]
 
   #nInd
   nInd = do.call("c",lapply(popList,
                             function(x) x@nInd))
+
+  # Populations with no individuals contribute no rows, so any check that
+  # looks at content rather than structure has to read the populations that
+  # actually contribute. Reading popList[[1]] unconditionally got the wrong
+  # answer whenever the first population was empty.
+  contrib = which(nInd>0)
+  if(length(contrib)==0L){
+    contrib = seq_len(length(popList))
+  }
 
   #gv
   gv = do.call("rbind",lapply(popList,
@@ -167,7 +190,10 @@ mergePops = function(popList){
   if(nTraits>=1){
     gxe = vector("list",length=nTraits)
     for(trait in seq_len(nTraits)){
-      if(!is.null(popList[[1]]@gxe[[trait]])){
+      hasGxe = any(vapply(popList[contrib],
+                          function(x) !is.null(x@gxe[[trait]]),
+                          logical(1)))
+      if(hasGxe){
         tmp = lapply(popList,function(x) x@gxe[[trait]])
         tmp = do.call("c",tmp)
         gxe[[trait]] = tmp
@@ -217,11 +243,11 @@ mergePops = function(popList){
 #'   preserve.
 #'
 #' @details
-#' The \code{level} argument controls how many levels of nesting are preserved.
-#' \code{level = 1}: flatten structure of \code{MultiPop-class} so that
+#' The \code{level} argument controls how many levels of nesting are preserved.  \cr
+#' - \code{level = 1}: flatten structure of \code{MultiPop-class} so that
 #'   all items are \code{Pop-class} objects (that is, flatten everything
-#'   below the top level).
-#' \code{level > 1}: preserve the top \code{level} levels of nesting; any
+#'   below the top level).  \cr
+#' - \code{level > 1}: preserve the top \code{level} levels of nesting; any
 #'   deeper \code{MultiPop-class} objects are flattened.
 #'
 #' If \code{level} is greater than or equal to the nesting depth, the original
@@ -260,17 +286,21 @@ mergePops = function(popList){
 #' @export
 flattenMultiPop = function(x, level=1) {
   if (isPop(x)) return(x)
-  stopifnot(isMultiPop(x))
+  if(!isMultiPop(x)) stop("x must be a Pop or a MultiPop")
   multi = which(sapply(x@pops, isMultiPop))
   while (level > 1) {
     level = level - 1
     for (i in multi) {
       x@pops[[i]] = flattenMultiPop(x@pops[[i]], level = level)
     }
-    return(do.call(newMultiPop, x@pops))
+    multiPop = do.call(newMultiPop, x@pops)
+    validObject(multiPop)
+    return(multiPop)
   }
   flatPopList = .flattenMultiPop(x)
-  return(do.call(newMultiPop, flatPopList))
+  multiPop = do.call(newMultiPop, flatPopList)
+  validObject(multiPop)
+  return(multiPop)
 }
 
 #' Helper function to recursively extract Pop objects from a MultiPop
@@ -299,20 +329,20 @@ flattenMultiPop = function(x, level=1) {
 #'
 #' @param ... \code{\link{Pop-class}} or \code{\link{MultiPop-class}} objects;
 #'   \code{NULL} values are ignored.
-#' @param level Integer scalar >= 0 to merge at a sepecific level of nesting;
+#' @param level Integer scalar >= 0 to merge at a specific level of nesting;
 #'   see Details.
 #'
 #' @details
 #' The function accepts multiple inputs and merges them according to the
 #' \code{level} argument.
-#' \code{level = 0}: merge all \code{Pop} or \code{MultiPop} objects in the 
+#' - \code{level = 0}: merge all \code{Pop} or \code{MultiPop} objects in the 
 #'   inputs into a single \code{Pop} object (the inputs are first completely 
-#'   flattened then merged).
-#' \code{level = 1}: merge inputs into a \code{MultiPop} so that each item is a
+#'   flattened then merged).  \cr
+#' - \code{level = 1}: merge inputs into a \code{MultiPop} so that each item is a
 #'   \code{Pop} (level 1). Each input is first flattened to level 1 and its
 #'   \code{Pop} objects merged into one \code{Pop}, and then all these \code{Pop}
-#'   objects are merged into a single \code{MultiPop}.
-#' \code{level > 1}: merge inputs into a \code{MultiPop} while preserving top
+#'   objects are merged into a single \code{MultiPop}.  \cr
+#' - \code{level > 1}: merge inputs into a \code{MultiPop} while preserving top
 #'   \code{level} structure. Each input is first flattened to the requested
 #'   \code{level} and its items merged into a single \code{MultiPop}, and then
 #'   inputs are merged.
@@ -381,7 +411,7 @@ mergeMultiPops = function(..., level=0){
   }
 
   # If popList contains a single object
-  if (length(classes) == 1) {
+  if (length(classes) == 1L) {
     if (classes == "Pop") {
       # If the object is Pop, return it without the list wrapping
       return(popList[[1]])
@@ -406,7 +436,9 @@ mergeMultiPops = function(..., level=0){
     for (i in multi) {
       popList[[i]] = mergeMultiPops(popList[[i]], level = level)
     }
-    return(do.call(newMultiPop, popList))
+    multiPop = do.call(newMultiPop, popList)
+    validObject(multiPop)
+    return(multiPop)
   }
 
   flatMultiPop = flattenMultiPop(multiPop)

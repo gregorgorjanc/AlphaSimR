@@ -20,7 +20,7 @@ selectWithinFam(
 )
 }
 \arguments{
-\item{pop}{and object of \code{\link{Pop-class}},
+\item{pop}{an object of \code{\link{Pop-class}},
 \code{\link{HybridPop-class}} or \code{\link{MultiPop-class}}}
 
 \item{nInd}{the number of individuals to select within a family}
@@ -56,7 +56,9 @@ individuals is returned.}
 
 \item{candidates}{an optional vector of eligible selection candidates.}
 
-\item{simParam}{an object of \code{\link{SimParam}}}
+\item{simParam}{an object of class \code{\link{SimParam}}. If
+\code{NULL}, the function uses the object named \code{SP} from the
+global environment.}
 
 \item{nThreads}{number of threads to use if OpenMP is available.
 If \code{NULL}, the number is obtained from \code{simParam$nThreads}.}
@@ -93,3 +95,11 @@ pop2 = randCross(pop, nCrosses=3, nProgeny=10, simParam=SP)
 pop3 = selectWithinFam(pop2, 1, simParam=SP)
 
 }
+\seealso{
+Other selection functions:
+\code{\link[=selectCross]{selectCross()}},
+\code{\link[=selectFam]{selectFam()}},
+\code{\link[=selectInd]{selectInd()}},
+\code{\link[=selectOP]{selectOP()}}
+}
+\concept{selection functions}

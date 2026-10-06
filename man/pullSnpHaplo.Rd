@@ -25,11 +25,13 @@ for a single set of haplotypes. Use a value of 1 for female
 haplotypes and a value of 2 for male haplotypes in diploids.}
 
 \item{chr}{a vector of chromosomes to retrieve. If NULL,
-all chromosome are retrieved.}
+all chromosomes are retrieved.}
 
 \item{asRaw}{return in raw (byte) format}
 
-\item{simParam}{an object of \code{\link{SimParam}}}
+\item{simParam}{an object of class \code{\link{SimParam}}. If
+\code{NULL}, the function uses the object named \code{SP} from the
+global environment.}
 
 \item{nThreads}{number of threads to use if OpenMP is available.
 If \code{NULL}, the number is obtained from \code{simParam$nThreads}.}
