@@ -13,9 +13,7 @@
 #'
 #' @keywords internal
 getResponse = function(pop,trait,use,simParam=NULL,nThreads=NULL,...){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -89,85 +87,223 @@ getResponse = function(pop,trait,use,simParam=NULL,nThreads=NULL,...){
   return(response)
 }
 
-#' Calculate summary response from a population
+#' @title Calculate values from Pop or MultiPop objects
 #'
-#' Calculates a summary response from a \code{\link{Pop-class}} or
-#' \code{\link{MultiPop-class}} object. For \code{MultiPop} objects,
-#' the function is applied recursively to all populations.
+#' @description
+#' Apply a summary function to each \code{\link{Pop-class}} in a
+#' \code{\link{MultiPop-class}} and optionally simplify the output to a
+#' requested level of nesting.
 #'
-#' @param x a \code{\link{Pop-class}} or \code{\link{MultiPop-class}} object.
-#' @param trait the trait for selection. Either a number indicating
-#'   a single trait or a character for a trait name, or a function
-#'   returning a vector of values.
-#' @param use the selection criterion. Either a character ("rand", "gv",
-#'   "ebv", or "pheno") or a custom function.
-#' @param FUN a summary function to be applied to the vector or matrix of
-#'   values. Default is \code{mean}.
-#' @param FUN.ARGS a list of additional arguments passed to \code{FUN}.
-#' @param returnList logical to return a list (when \code{TRUE}) 
-#'   or a vector (when \code{FALSE} and the return object can be 
-#'   simplified to a vector).
-#' @param simParam an object of \code{\link{SimParam}}.
-#' @param ... additional arguments passed to \code{trait} or \code{use}
-#'   when they are custom functions.
+#' @param x A \code{\link{Pop-class}}, \code{\link{HybridPop-class}} or
+#'   \code{\link{MultiPop-class}} object. A \code{MultiPop} can only hold
+#'   \code{Pop} and \code{MultiPop} objects, so a \code{HybridPop} is only
+#'   accepted on its own.
+#' @param FUN Function to apply to each \code{Pop}. Must accept a \code{Pop}
+#'   (or \code{HybridPop}, when \code{x} is one) as its first argument.
+#' @param simplify Logical. If \code{TRUE}, simplify the output by flattening
+#'   the \code{MultiPop} in \code{x} to the requested \code{level} using
+#'   \code{\link{flattenMultiPop}}. The corresponding output matrices from
+#'   each \code{Pop} are combined with \code{\link{rbind}}, and a
+#'   \code{"source"} attribute is added to indicate the origin of each row
+#'   (see Details).
+#' @param level Integer scalar >= 1. Number of \code{MultiPop} levels to
+#'   preserve when \code{simplify=TRUE}. Passed to \code{\link{flattenMultiPop}}.
+#'   Ignored if \code{simplify=FALSE}.
+#' @param ... Additional arguments passed to \code{FUN}.
 #'
-#' @keywords internal
+#' @details
+#' The \code{level} argument controls the depth of nesting retained when
+#' \code{simplify=TRUE}. If \code{level} exceeds the depth of \code{x}, the
+#' output structure is returned unchanged.
+#'
+#' When the output is simplified (\code{simplify=TRUE}), a
+#' \code{"source"} attribute is attached to the resulting matrix. This
+#' attribute is a data frame with columns \code{level1}, \code{level2}, etc.,
+#' that record the origin of each row. The values correspond to the name or
+#' index of the population from which the row was derived at each nesting
+#' level.
+#'
+#' @return If \code{x} is a \code{Pop}, returns the value of \code{FUN(x, ...)}.
+#' Otherwise returns a list (or a simplified matrix) of results, optionally with
+#' a \code{"source"} attribute.
+#'
+#' @seealso \code{\link{MultiPop-class}}, \code{\link{flattenMultiPop}}
+#'
+#' @examples
+#' # Create founder haplotypes
+#' founderPop = quickHaplo(nInd=6, nChr=1, segSites=10)
+#'
+#' # Set simulation parameters
+#' SP = SimParam$new(founderPop)
+#' \dontshow{SP$nThreads = 1L}
+#' SP$addTraitA(10, mean = c(0, 0), var = c(1, 1))
+#' SP$setVarE(h2 = c(0.6, 0.4))
+#'
+#' # Create population
+#' pop = newPop(founderPop, simParam=SP)
+#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4)
+#'
+#' # Create a nested MultiPop
+#' mp1 = splitPop(
+#'   pop2,
+#'   by = list(
+#'     function(x) rep(LETTERS[1:2], length.out = length(x)),
+#'     function(x) paste(x@mother, x@father, sep = "_")
+#'   )
+#' )
+#'
+#' # Calculate phenotypes at different levels
+#' calcPopValue(mp1, FUN = pheno, simplify = TRUE, level = 2)
+#' calcPopValue(mp1, FUN = pheno, simplify = TRUE, level = 1)
+#'
+#' # Custom function returning a summary matrix
+#' calcPopValue(mp1, FUN = function(x) colMeans(pheno(x)),
+#'              simplify = TRUE, level = 1)
+#'
+#' @export
 calcPopValue = function(
   x,
-  trait = 1,
-  use = 'pheno',
-  FUN = mean,
-  FUN.ARGS = list(),
-  returnList = FALSE,
-  simParam = NULL,
+  FUN,
+  simplify = FALSE,
+  level = 1,
   ...
 ) {
-  if (is.null(simParam)) {
-    simParam = get("SP", envir = .GlobalEnv)
+  dots = list(...)
+  .paths = dots[[".paths"]]
+  .level_offset = dots[[".level_offset"]]
+  if (is.null(.level_offset)) {
+    .level_offset = 0L
+  }
+  dots[[".level_offset"]] = NULL
+  dots[[".paths"]] = NULL
+
+  if (!is.numeric(level) || length(level) != 1L || is.na(level) ||
+      !is.finite(level) || level != trunc(level) ||
+      abs(level) > .Machine$integer.max) {
+    stop("`level` must be a single non-NA integer value.")
   }
 
-  if (isMultiPop(x)) {
-    popValueList = lapply(x@pops, function(x) {
-      calcPopValue(
-        x,
-        trait = trait,
-        use = use,
-        FUN = FUN,
-        FUN.ARGS = FUN.ARGS,
-        returnList = returnList,
-        simParam = simParam,
-        ...
-      )
-    })
-
-    if (returnList || any(sapply(popValueList, length) != 1)) {
-      return(popValueList)
-    } else {
-      popValue = do.call('c', popValueList)
-      return(unname(popValue))
-    }
-  } else if (isPop(x)) {
-    # TODO: Update support for use='bv' with genParamPop()
-    if (is.character(use)) {
-      if (use == 'bv') {
-        stop("use='bv' is not currently supported for populations")
-      }
-    }
-    response = getResponse(
-      x,
-      trait = trait,
-      use = use,
-      simParam = simParam,
-      ...
-    )
-    if (is.matrix(response)) {
-      if (ncol(response) != 1) {
-        stop("response must have a single column")
-      }
-    }
-    FUN.ARGS = append(FUN.ARGS, list(response), after = 0)
+  if (isPop(x) || isHybridPop(x)) {
+    FUN.ARGS = c(list(x), dots)
     return(do.call(FUN, FUN.ARGS))
   }
+
+  if (!isMultiPop(x)) {
+    stop("`x` must be a Pop, HybridPop or MultiPop object.")
+  }
+
+  if (is.null(.paths) && simplify) {
+    .paths = .collectLeafPaths(x)
+  }
+
+  source = NULL
+  if (simplify && level == 1L) {
+    source = .paths
+  }
+
+  if (simplify) {
+    x = flattenMultiPop(x, level = level)
+  }
+
+  popValueList = lapply(
+    seq_along(x@pops),
+    function(i) {
+      child = x@pops[[i]]
+
+      # Only a nested MultiPop uses the leaf paths, so filtering them for a
+      # terminal Pop would scan every path once per child for nothing.
+      childPaths = NULL
+      if (isMultiPop(child)) {
+        nm = names(x@pops)
+        valid_name = !is.null(nm) && !is.na(nm[i]) && nzchar(nm[i])
+        unique_name = valid_name && sum(nm == nm[i], na.rm = TRUE) == 1L
+        child_label = if (unique_name) nm[i] else i
+        keep = vapply(
+          .paths,
+          function(p) {
+            length(p) > 0 && identical(p[[1]], child_label)
+          },
+          logical(1)
+        )
+        childPaths = lapply(.paths[keep], function(p) p[-1])
+      }
+
+      FUN.ARGS = c(
+        list(
+          child,
+          FUN = FUN,
+          simplify = simplify,
+          level = level - 1L,
+          .level_offset = .level_offset + 1L,
+          .paths = childPaths
+        ),
+        dots
+      )
+      do.call(calcPopValue, FUN.ARGS)
+    }
+  )
+
+  if (simplify && level == 1L) {
+    nRows = vapply(
+      popValueList,
+      function(v) {
+        if (is.null(v)) {
+          return(0L)
+        }
+        if (is.data.frame(v) || is.matrix(v) || is.array(v)) {
+          return(dim(v)[1]) # number of rows
+        }
+        if (is.atomic(v) && is.null(dim(v))) {
+          return(1L) # vectors are one row
+        }
+        return(NA_integer_)
+      },
+      integer(1L)
+    )
+    if (any(is.na(nRows))) {
+      warning(
+        "Some values returned by FUN have unsupported types for simplification. Returning list output.",
+        call. = FALSE
+      )
+      if (!is.null(names(x@pops))) {
+        names(popValueList) = names(x@pops)
+      }
+      return(popValueList)
+    }
+
+    # Check consistent column names across matrices before combining
+    same_columns = all(vapply(
+      popValueList,
+      function(x) {
+        reference = popValueList[[1]]
+        x_names = if (is.atomic(x) && is.null(dim(x))) names(x) else colnames(x)
+        reference_names = if (is.atomic(reference) && is.null(dim(reference))) names(reference) else colnames(reference)
+        identical(x_names, reference_names)
+      },
+      logical(1)
+    ))
+    if (!same_columns) {
+      warning("Some values returned by FUN do not have consistent column names. Returning list output.")
+      if (!is.null(names(x@pops))) {
+        names(popValueList) = names(x@pops)
+      }
+      return(popValueList)
+    }
+
+    popValue = do.call(rbind, popValueList)
+    attr(popValue, "source") = .formatPopSource(
+      paths = source,
+      nRows = nRows,
+      level_offset = .level_offset
+    )
+    return(popValue)
+  }
+
+  if (!is.null(names(x@pops))) {
+    names(popValueList) = names(x@pops)
+  }
+
+  return(popValueList)
 }
 
 #' Identify candidate individuals
@@ -208,9 +344,7 @@ getCandidates = function(pop, candidates){
 #'
 #' @keywords internal
 checkSexes = function(pop,sex,simParam=NULL,...){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   sex = toupper(sex)
   eligible = 1:pop@nInd
   if(simParam$sexes=="no"){
@@ -231,23 +365,99 @@ checkSexes = function(pop,sex,simParam=NULL,...){
   }
 }
 
+#' Check the onShortfall argument
+#'
+#' @param onShortfall what to do when fewer candidates are available than
+#' requested: "warning", "error" or "none"
+#'
+#' @return the validated value
+#'
+#' @keywords internal
+checkShortfall = function(onShortfall){
+  match.arg(onShortfall, c("warning","error","none"))
+}
+
+#' Report a selection shortfall
+#'
+#' Raises a warning or an error, or does nothing, according to
+#' onShortfall. The condition carries the call of the selection function
+#' rather than of this helper, so the message names the function the user
+#' called.
+#'
+#' @param msg the message for a warning, which says what is returned
+#' @param onShortfall "warning", "error" or "none"
+#' @param errorMsg the message for an error, which must not say that
+#' anything is returned
+#' @param call the call to report
+#'
+#' @keywords internal
+reportShortfall = function(msg, onShortfall, errorMsg=msg,
+                           call=sys.call(-1)){
+  if(onShortfall=="warning"){
+    warning(simpleWarning(msg, call))
+  }else if(onShortfall=="error"){
+    stop(simpleError(errorMsg, call))
+  }
+  invisible(NULL)
+}
+
+#' Stop if a population has no individuals
+#'
+#' The selection functions index candidates as 1:nInd, which is c(1, 0)
+#' for an empty population, so without this check they fail later with
+#' messages that say nothing about the cause.
+#'
+#' @param pop a population
+#' @param call the call to report
+#'
+#' @keywords internal
+checkNotEmpty = function(pop, call=sys.call(-1)){
+  if(pop@nInd==0L){
+    stop(simpleError("pop contains no individuals to select from", call))
+  }
+  invisible(NULL)
+}
+
+#' Is a population an empty member of a MultiPop
+#'
+#' A MultiPop may hold empty populations, which the selection functions
+#' pass through unchanged rather than treating as an error.
+#'
+#' @param pop an element of a MultiPop
+#'
+#' @keywords internal
+isEmptyMember = function(pop){
+  !is(pop,"MultiPop") && pop@nInd==0L
+}
+
 #' Determine families
 #'
 #' @param pop a population object
-#' @param famType type of family (fullsib "B", maternal "M", or paternal "F")
+#' @param famType type of family (fullsib "B", maternal "F", or paternal "M")
 #'
 #' @keywords internal
 getFam = function(pop,famType){
   famType = toupper(famType)
+  # Unknown parents are "0" from newPop and the import functions, and NA from
+  # pedigreeCross. Sharing an unknown parent says nothing about relatedness,
+  # so each individual with one gets a family of its own rather than all of
+  # them being pooled into one.
+  unknownMother = is.na(pop@mother) | pop@mother=="0"
+  unknownFather = is.na(pop@father) | pop@father=="0"
   if(famType=="B"){
-    return(paste(pop@mother,pop@father,sep="_"))
+    families = paste(pop@mother,pop@father,sep="_")
+    unknown = unknownMother | unknownFather
   }else if(famType=="F"){
-    return(pop@mother)
+    families = pop@mother
+    unknown = unknownMother
   }else if(famType=="M"){
-    return(pop@father)
+    families = pop@father
+    unknown = unknownFather
   }else{
     stop(paste0("famType=",famType," is not a valid option"))
   }
+  families[unknown] = paste0("unknown_",pop@id[unknown])
+  return(families)
 }
 
 #' @title Select individuals
@@ -279,6 +489,9 @@ getFam = function(pop,famType){
 #'   \code{\link{Pop-class}}. If FALSE, only the index of selected
 #'   individuals is returned.
 #' @param candidates an optional vector of eligible selection candidates.
+#' @param onShortfall what to do when fewer suitable candidates are
+#'   available than requested. "warning" (the default) warns and returns
+#'   all of them, "error" stops, and "none" returns them silently.
 #' @param simParam an object of class \code{\link{SimParam}}. If
 #' \code{NULL}, the function uses the object named \code{SP} from the
 #' global environment.
@@ -336,11 +549,11 @@ getFam = function(pop,famType){
 #' @export
 selectInd = function(pop,nInd,trait=1,use="pheno",sex="B",
                      selectTop=TRUE,returnPop=TRUE,
-                     candidates=NULL,simParam=NULL,nThreads=NULL,...){
+                     candidates=NULL,simParam=NULL,nThreads=NULL,
+                     onShortfall="warning",...){
   if(nInd<0) stop("nInd must be >= 0")
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  onShortfall = checkShortfall(onShortfall)
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -349,20 +562,29 @@ selectInd = function(pop,nInd,trait=1,use="pheno",sex="B",
   if(is(pop,"MultiPop")){
     if(!returnPop) stop("returnPop must be TRUE for a MultiPop")
     if(!is.null(candidates)) stop("candidates must be NULL for a MultiPop")
-    pop@pops = lapply(pop@pops, selectInd, nInd=nInd, trait=trait,
-                      use=use, sex=sex, selectTop=selectTop,
-                      returnPop=TRUE, candidates=NULL,
-                      simParam=simParam, nThreads=nThreads, ...)
+    pop@pops = lapply(pop@pops, function(x, ...){
+      if(isEmptyMember(x)) return(x)
+      selectInd(x, nInd=nInd, trait=trait,
+                use=use, sex=sex, selectTop=selectTop,
+                returnPop=TRUE, candidates=NULL,
+                simParam=simParam, nThreads=nThreads,
+                onShortfall=onShortfall, ...)
+    }, ...)
     return(pop)
   }
+  checkNotEmpty(pop)
   eligible = checkSexes(pop=pop,sex=sex,simParam=simParam,...)
   if(!is.null(candidates)){
     candidates = getCandidates(pop=pop,candidates=candidates)
     eligible = eligible[eligible%in%candidates]
   }
   if(length(eligible)<nInd){
+    reportShortfall(paste0("Suitable candidates smaller than nInd, returning ",
+                           length(eligible)," individuals"),
+                    onShortfall,
+                    paste0("Only ", length(eligible),
+                           " suitable candidates for nInd = ", nInd))
     nInd = length(eligible)
-    warning("Suitable candidates smaller than nInd, returning ",nInd," individuals")
   }
   response = getResponse(pop=pop,trait=trait,use=use,
                          simParam=simParam,nThreads=nThreads,...)
@@ -403,13 +625,19 @@ selectInd = function(pop,nInd,trait=1,use="pheno",sex="B",
 #'   the argument is ignored.
 #' @param famType which type of family to select. Use "B" for
 #'   full-sib families, "F" for half-sib families on female side and "M"
-#'   for half-sib families on the male side.
+#'   for half-sib families on the male side. An individual whose family
+#'   is not known, because a parent defining it is unknown ("0" or
+#'   \code{NA}), is treated as a family of its own. For "B", that is
+#'   either parent.
 #' @param selectTop selects highest values if true.
 #'   Selects lowest values if false.
 #' @param returnPop should results be returned as a
 #'   \code{\link{Pop-class}}. If FALSE, only the index of selected
 #'   individuals is returned.
 #' @param candidates an optional vector of eligible selection candidates.
+#' @param onShortfall what to do when fewer suitable candidates are
+#'   available than requested. "warning" (the default) warns and returns
+#'   all of them, "error" stops, and "none" returns them silently.
 #' @param simParam an object of class \code{\link{SimParam}}. If
 #' \code{NULL}, the function uses the object named \code{SP} from the
 #' global environment.
@@ -445,11 +673,11 @@ selectInd = function(pop,nInd,trait=1,use="pheno",sex="B",
 #' @export
 selectFam = function(pop,nFam,trait=1,use="pheno",sex="B",
                      famType="B",selectTop=TRUE,returnPop=TRUE,
-                     candidates=NULL,simParam=NULL,nThreads=NULL,...){
+                     candidates=NULL,simParam=NULL,nThreads=NULL,
+                     onShortfall="warning",...){
   if(nFam<0) stop("nFam must be >= 0")
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  onShortfall = checkShortfall(onShortfall)
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -458,13 +686,17 @@ selectFam = function(pop,nFam,trait=1,use="pheno",sex="B",
   if(is(pop,"MultiPop")){
     if(!returnPop) stop("returnPop must be TRUE for a MultiPop")
     if(!is.null(candidates)) stop("candidates must be NULL for a MultiPop")
-    pop@pops = lapply(pop@pops, selectFam, nFam=nFam, trait=trait,
-                      use=use, sex=sex, famType=famType,
-                      selectTop=selectTop, returnPop=TRUE,
-                      candidates=NULL, simParam=simParam,
-                      nThreads=nThreads, ...)
+    pop@pops = lapply(pop@pops, function(x, ...){
+      if(isEmptyMember(x)) return(x)
+      selectFam(x, nFam=nFam, trait=trait,
+                use=use, sex=sex, famType=famType,
+                selectTop=selectTop, returnPop=TRUE,
+                candidates=NULL, simParam=simParam,
+                nThreads=nThreads, onShortfall=onShortfall, ...)
+    }, ...)
     return(pop)
   }
+  checkNotEmpty(pop)
   eligible = checkSexes(pop=pop,sex=sex,simParam=simParam,...)
   if(!is.null(candidates)){
     candidates = getCandidates(pop=pop,candidates=candidates)
@@ -473,8 +705,20 @@ selectFam = function(pop,nFam,trait=1,use="pheno",sex="B",
   allFam = getFam(pop=pop,famType=famType)
   availFam = allFam[eligible]
   if(nFam>length(unique(availFam))){
+    reportShortfall(paste0("Suitable families smaller than nFam, returning ",
+                           length(unique(availFam)), " families"),
+                    onShortfall,
+                    paste0("Only ", length(unique(availFam)),
+                           " suitable families for nFam = ", nFam))
     nFam = length(unique(availFam))
-    warning("Suitable families smaller than nFam, returning ", nFam, " families")
+  }
+  # aggregate fails on zero rows, and there is nothing to rank
+  if(length(eligible)==0L){
+    if(returnPop){
+      return(pop[integer(0)])
+    }else{
+      return(integer(0))
+    }
   }
   response = getResponse(pop=pop,trait=trait,use=use,
                          simParam=simParam,nThreads=nThreads,...)
@@ -523,13 +767,21 @@ selectFam = function(pop,nFam,trait=1,use="pheno",sex="B",
 #'   the argument is ignored.
 #' @param famType which type of family to select. Use "B" for
 #'   full-sib families, "F" for half-sib families on female side and "M"
-#'   for half-sib families on the male side.
+#'   for half-sib families on the male side. An individual whose family
+#'   is not known, because a parent defining it is unknown ("0" or
+#'   \code{NA}), is treated as a family of its own. For "B", that is
+#'   either parent.
 #' @param selectTop selects highest values if true.
 #'   Selects lowest values if false.
 #' @param returnPop should results be returned as a
 #'   \code{\link{Pop-class}}. If FALSE, only the index of selected
 #'   individuals is returned.
 #' @param candidates an optional vector of eligible selection candidates.
+#' @param onShortfall what to do when a family has fewer suitable
+#'   candidates than \code{nInd}. "warning" (the default) warns and
+#'   returns all of that family's candidates, "error" stops, and "none"
+#'   returns them silently. Use "none" when \code{nInd} is meant as a cap
+#'   on family size, so that small families are expected.
 #' @param simParam an object of class \code{\link{SimParam}}. If
 #' \code{NULL}, the function uses the object named \code{SP} from the
 #' global environment.
@@ -565,11 +817,11 @@ selectFam = function(pop,nFam,trait=1,use="pheno",sex="B",
 #' @export
 selectWithinFam = function(pop,nInd,trait=1,use="pheno",sex="B",
                            famType="B",selectTop=TRUE,returnPop=TRUE,
-                           candidates=NULL,simParam=NULL,nThreads=NULL,...){
+                           candidates=NULL,simParam=NULL,nThreads=NULL,
+                           onShortfall="warning",...){
   if(nInd<0) stop("nInd must be >= 0")
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  onShortfall = checkShortfall(onShortfall)
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -578,12 +830,17 @@ selectWithinFam = function(pop,nInd,trait=1,use="pheno",sex="B",
   if(is(pop,"MultiPop")){
     if(!returnPop) stop("returnPop must be TRUE for a MultiPop")
     if(!is.null(candidates)) stop("candidates must be NULL for a MultiPop")
-    pop@pops = lapply(pop@pops, selectWithinFam, nInd=nInd, trait=trait,
-                      use=use, sex=sex, selectTop=selectTop,
-                      returnPop=TRUE, candidates=NULL,
-                      simParam=simParam, nThreads=nThreads, ...)
+    pop@pops = lapply(pop@pops, function(x, ...){
+      if(isEmptyMember(x)) return(x)
+      selectWithinFam(x, nInd=nInd, trait=trait,
+                      use=use, sex=sex, famType=famType,
+                      selectTop=selectTop, returnPop=TRUE,
+                      candidates=NULL, simParam=simParam,
+                      nThreads=nThreads, onShortfall=onShortfall, ...)
+    }, ...)
     return(pop)
   }
+  checkNotEmpty(pop)
   eligible = checkSexes(pop=pop,sex=sex,simParam=simParam,...)
   if(!is.null(candidates)){
     candidates = getCandidates(pop=pop,candidates=candidates)
@@ -595,22 +852,28 @@ selectWithinFam = function(pop,nInd,trait=1,use="pheno",sex="B",
   if(is.matrix(response)){
     if(ncol(response)!=1) stop("response must have a single column")
   }
-  warn = FALSE
+  nShort = 0L
   selInFam = function(selFam){
     index = which(families%in%selFam)
     y = response[index]
     index = index[order(y,decreasing=selectTop)]
     index = index[index%in%eligible]
     if(length(index)<nInd){
-      warn <<- TRUE
+      nShort <<- nShort + 1L
       return(index)
     }else{
       return(index[0:nInd])
     }
   }
   take = unlist(sapply(unique(families),selInFam))
-  if(warn){
-    warning("One or more families are smaller than nInd")
+  if(nShort>0L){
+    reportShortfall(paste0(nShort, " of ", length(unique(families)),
+                           " families have fewer suitable candidates than ",
+                           "nInd; all of their candidates are returned"),
+                    onShortfall,
+                    paste0(nShort, " of ", length(unique(families)),
+                           " families have fewer suitable candidates than ",
+                           "nInd = ", nInd))
   }
   if(returnPop){
     return(pop[take])
@@ -649,6 +912,9 @@ selectWithinFam = function(pop,nInd,trait=1,use="pheno",sex="B",
 #' @param selectTop selects highest values if true.
 #'   Selects lowest values if false.
 #' @param candidates an optional vector of eligible selection candidates.
+#' @param onShortfall what to do when fewer suitable candidates are
+#'   available than requested. "warning" (the default) warns and returns
+#'   all of them, "error" stops, and "none" returns them silently.
 #' @param simParam an object of class \code{\link{SimParam}}. If
 #' \code{NULL}, the function uses the object named \code{SP} from the
 #' global environment.
@@ -684,11 +950,11 @@ selectWithinFam = function(pop,nInd,trait=1,use="pheno",sex="B",
 selectOP = function(pop,nInd,nSeeds,probSelf=0,
                     pollenControl=FALSE,trait=1,
                     use="pheno",selectTop=TRUE,
-                    candidates=NULL,simParam=NULL,nThreads=NULL,...){
+                    candidates=NULL,simParam=NULL,nThreads=NULL,
+                    onShortfall="warning",...){
   if(nInd<0) stop("nInd must be >= 0")
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  onShortfall = checkShortfall(onShortfall)
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -696,17 +962,23 @@ selectOP = function(pop,nInd,nSeeds,probSelf=0,
   }
   if(is(pop,"MultiPop")){
     if(!is.null(candidates)) stop("candidates must be NULL for a MultiPop")
-    pop@pops = lapply(pop@pops, selectOP, nInd=nInd, nSeeds=nSeeds,
-                      probSelf=probSelf,
-                      pollenControl=pollenControl, trait=trait, use=use,
-                      selectTop=selectTop, candidates=NULL,
-                      simParam=simParam, nThreads=nThreads, ...)
+    pop@pops = lapply(pop@pops, function(x, ...){
+      if(isEmptyMember(x)) return(x)
+      selectOP(x, nInd=nInd, nSeeds=nSeeds,
+               probSelf=probSelf,
+               pollenControl=pollenControl, trait=trait, use=use,
+               selectTop=selectTop, candidates=NULL,
+               simParam=simParam, nThreads=nThreads,
+               onShortfall=onShortfall, ...)
+    }, ...)
     return(pop)
   }
+  checkNotEmpty(pop)
   female = selectInd(pop=pop,nInd=nInd,trait=trait,
                      use=use,sex="B",selectTop=selectTop,
                      returnPop=FALSE,candidates=candidates,
-                     simParam=simParam,nThreads=nThreads,...)
+                     simParam=simParam,nThreads=nThreads,
+                     onShortfall=onShortfall,...)
   # selectInd returns at most as many individuals as there are eligible
   # candidates, which can be fewer than nInd. Everything below indexes
   # female, so the count has to come from female itself.
@@ -852,27 +1124,27 @@ selectPop = function(
   FUN = mean,
   FUN.ARGS = list()
 ) {
-  if (nPop < 0) stop("nPop must be >= 0")
-  if (is.null(simParam)) {
-    simParam = get("SP", envir = .GlobalEnv)
-  }
+
+  stopifnot("nPop must be >= 0" = nPop >= 0)
+  simParam = getSimParam(simParam)
 
   if (isPop(x)) {
     return(x)
   }
-  if (!isMultiPop(x)) stop("x must be a Pop or a MultiPop")
+  stopifnot("x must be a Pop or a MultiPop" = isMultiPop(x))
 
-  multi = which(sapply(unname(x@pops), isMultiPop))
+  if (length(level) != 1L || !is.numeric(level) || is.na(level) ||
+      !is.finite(level) || level < 1 || level != trunc(level) ||
+      abs(level) > .Machine$integer.max) {
+      stop("`level` must be a single non-NA integer value.")
+    }
 
-  if (level > 1 & identical(multi, integer(0))) {
-    stop(paste(
-      "The MultiPop object does not contain other MultiPop objects",
-      "at this level. You may want to decrease the value of 'level'"
-    ))
-  }
+  is_multi = vapply(unname(x@pops), isMultiPop, logical(1L))
+  is_pop = vapply(unname(x@pops), isPop, logical(1L))
+  multi = which(is_multi)
 
-  while (level > 1) {
-    level = level - 1
+  while (level > 1L) {
+    level = level - 1L
     for (i in multi) {
       x@pops[[i]] = selectPop(
         x = x[[i]],
@@ -887,8 +1159,7 @@ selectPop = function(
         ...
       )
     }
-    multiPop = do.call(newMultiPop, x@pops)
-    return(multiPop)
+    return(x)
   }
 
   if (!identical(multi, integer(0))) {
@@ -901,7 +1172,7 @@ selectPop = function(
     ))
   }
 
-  eligible = which(sapply(x@pops, isPop))
+  eligible = which(is_pop)
 
   if (length(eligible) < nPop) {
     nPop = length(eligible)
@@ -912,19 +1183,99 @@ selectPop = function(
     )
   }
 
-  popValues = calcPopValue(
+  if (is.character(use) && use == 'bv') {
+    stop("use='bv' is not currently supported for populations")
+  }
+
+  response = calcPopValue(
     x,
-    trait = trait,
-    use = use,
-    FUN = FUN,
-    returnList = FALSE,
-    FUN.ARGS = FUN.ARGS,
-    simParam = simParam,
-    ...
+    FUN = function(pop) {
+      getResponse(pop = pop, trait = trait, use = use, simParam = simParam, ...)
+    },
+    simplify = FALSE,
+    level = 1L
   )
+
+  popValues = vapply(response, function(res) {
+    do.call(FUN, c(list(res), FUN.ARGS))
+  }, numeric(1L))
 
   take = order(popValues, decreasing = selectTop)
   take = take[take %in% eligible]
 
-  return(x[take[0:nPop]])
+  return(x[take[seq_len(nPop)]])
+}
+
+#' Helper function to collect leaf paths in a \code{MultiPop}
+#'
+#' @param x \code{\link{Pop-class}} or \code{\link{MultiPop-class}} object.
+#' @param path Character vector of labels representing the current path.
+#'
+#' @keywords internal
+.collectLeafPaths = function(x, path = list()) {
+  if (isPop(x)) {
+    return(list(path))
+  }
+  stopifnot(isMultiPop(x))
+
+  out = list()
+  nm = names(x@pops)
+  if (!is.null(nm)) {
+    valid_names = !is.na(nm) & nzchar(nm)
+    duplicated_names = valid_names & duplicated(nm) |
+      valid_names & duplicated(nm, fromLast = TRUE)
+  } else {
+    valid_names = duplicated_names = logical(length(x@pops))
+  }
+
+  for (i in seq_along(x@pops)) {
+    child = x@pops[[i]]
+    label = if (valid_names[i] && !duplicated_names[i]) nm[i] else i
+    childPath = c(path, list(label))
+    out = c(out, .collectLeafPaths(child, path = childPath))
+  }
+
+  return(out)
+}
+
+#' Helper function to format the source attribute for simplified \code{MultiPop}
+#' output
+#'
+#' @param paths List of character vectors representing leaf paths.
+#' @param nRows Vector of row counts for each path.
+#' @param level_offset Integer scalar used to label source levels.
+#'
+#' @keywords internal
+.formatPopSource = function(paths, nRows, level_offset = 0L) {
+  if (length(paths) == 0L) {
+    return(NULL)
+  }
+
+  maxDepth = max(lengths(paths))
+  pathList = lapply(paths, function(p) {
+    pad = rep(list(NA), maxDepth - length(p))
+    c(p, pad)
+  })
+
+  pathDf = data.frame(sapply(pathList, `[[`, 1))
+  for (i in seq_len(maxDepth)[-1]) {
+    pathDf = cbind(pathDf, sapply(pathList, `[[`, i))
+  }
+  colnames(pathDf) = paste0("level", level_offset + seq_len(maxDepth))
+
+  for (j in seq_len(ncol(pathDf))) {
+    col = pathDf[[j]]
+    first = col[!is.na(col)][1]
+    if (!is.null(first) && is.numeric(first)) {
+      pathDf[[j]] = as.integer(col)
+    } else {
+      pathDf[[j]] = as.character(col)
+    }
+  }
+
+  idx = rep(seq_along(nRows), nRows)
+  pathDf = pathDf[idx, , drop = FALSE]
+  rownames(pathDf) = NULL
+
+  return(pathDf)
 }

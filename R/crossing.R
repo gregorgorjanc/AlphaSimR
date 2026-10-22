@@ -44,9 +44,7 @@
 #' @export
 makeCross = function(pop, crossPlan, nProgeny=1,
                      simParam=NULL, nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
@@ -94,6 +92,8 @@ makeCross = function(pop, crossPlan, nProgeny=1,
               crossPlan[,2],
               simParam$femaleMap,
               simParam$maleMap,
+              .simGenLen(simParam, female=TRUE),
+              .simGenLen(simParam, female=FALSE),
               simParam$isTrackRec,
               pop@ploidy,
               pop@ploidy,
@@ -175,9 +175,7 @@ randCross = function(pop, nCrosses, nProgeny=1,
                      balance=TRUE, parents=NULL,
                      ignoreSexes=FALSE,
                      simParam=NULL, nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
@@ -284,6 +282,49 @@ randCross = function(pop, nCrosses, nProgeny=1,
 #' @param balance if using sexes, this option will balance the number
 #' of progeny per parent. This argument occurs after ..., so the argument
 #' name must be matched exactly.
+#' @param restrInbr should selection restrict the expected increase
+#' in fixation, using \code{\link{selectOCS}}. If FALSE, parents are
+#' selected by truncation on \code{trait} and \code{use}. This argument
+#' occurs after ..., so the argument name must be matched exactly.
+#' @param inbrTarget the target for expected fixation when
+#' \code{restrInbr=TRUE}. Its meaning depends on \code{inbrType}. The
+#' default of 0.01 with \code{inbrType="relative"} allows a loss of 1\%
+#' of the current heterozygosity per generation, which corresponds to an
+#' effective population size of 50 for a diploid. See
+#' \code{\link{selectOCS}}. This argument occurs after ..., so the
+#' argument name must be matched exactly.
+#' @param inbrType either "relative", where \code{inbrTarget} is the
+#' allowed increase in expected fixation as a proportion of the
+#' remaining heterozygosity in \code{pop}, or "absolute", where
+#' \code{inbrTarget} is the maximum allowed expected fixation. This
+#' argument occurs after ..., so the argument name must be matched
+#' exactly.
+#' @param snpChip an integer indicating which SNP chip genotypes are
+#' used to measure expected fixation when \code{restrInbr=TRUE}. This
+#' argument occurs after ..., so the argument name must be matched
+#' exactly.
+#' @param useQtl should QTL genotypes be used instead of a SNP chip
+#' to measure expected fixation. If TRUE, snpChip specifies which
+#' trait's QTL to use. This argument occurs after ..., so the argument
+#' name must be matched exactly.
+#' @param onShortfall what to do when fewer suitable candidates are
+#' available than requested. "warning" (the default) warns and uses all
+#' of them, "error" stops, and "none" uses them silently. This argument
+#' occurs after ..., so the argument name must be matched exactly.
+#'
+#' @details
+#' When \code{restrInbr=TRUE}, parents are selected with
+#' \code{\link{selectOCS}}, an approximation to optimal contribution
+#' selection that maximizes merit while restricting the expected
+#' increase in fixation. They are then crossed at random, exactly as
+#' when \code{restrInbr=FALSE}. See \code{\link{selectOCS}} for the
+#' method and for how \code{inbrTarget} and \code{inbrType} set the
+#' target.
+#'
+#' The method assumes every selected parent contributes equally to the
+#' next generation. Setting \code{nInd} when the simulation uses sexes
+#' only approximates this, because crosses must be between sexes, so a
+#' warning is given.
 #'
 #' @return Returns an object of \code{\link{Pop-class}}
 #'
@@ -306,23 +347,48 @@ randCross = function(pop, nCrosses, nProgeny=1,
 #' #Select 4 individuals and make 8 crosses
 #' pop2 = selectCross(pop, nInd=4, nCrosses=8, simParam=SP)
 #'
+#' #Select 4 individuals while restricting the increase in expected
+#' #fixation measured at the QTL, and make 8 crosses
+#' pop3 = selectCross(pop, nInd=4, nCrosses=8, restrInbr=TRUE,
+#'                    inbrTarget=0.5, useQtl=TRUE, simParam=SP)
+#'
 #' @export
 selectCross = function(pop, nInd=NULL, nFemale=NULL, nMale=NULL, nCrosses,
                        nProgeny=1, trait=1, use="pheno", selectTop=TRUE,
-                       simParam=NULL, nThreads=NULL, ..., balance=TRUE){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+                       simParam=NULL, nThreads=NULL, ..., balance=TRUE,
+                       restrInbr=FALSE, inbrTarget=0.01,
+                       inbrType="relative", snpChip=1, useQtl=FALSE,
+                       onShortfall="warning"){
+  onShortfall = checkShortfall(onShortfall)
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
     nThreads = as.integer(nThreads)
   }
-  if(!is.null(nInd)){
+  if(!is(pop,"MultiPop")){
+    checkNotEmpty(pop)
+  }
+  if(restrInbr){
+    # randCross crosses only between sexes, so the parents selected
+    # with nInd cannot all contribute equally as selectOCS assumes
+    if(!is.null(nInd) && simParam$sexes!="no"){
+      warning("restrInbr with nInd assumes each parent contributes equally, ",
+              "which is only approximate when crosses must be between sexes; ",
+              "consider nFemale and nMale instead")
+    }
+    parents = selectOCS(pop=pop, nInd=nInd, nFemale=nFemale,
+                        nMale=nMale, trait=trait, use=use,
+                        selectTop=selectTop, inbrTarget=inbrTarget,
+                        inbrType=inbrType, snpChip=snpChip,
+                        useQtl=useQtl, returnPop=FALSE,
+                        simParam=simParam, nThreads=nThreads,
+                        onShortfall=onShortfall, ...)
+  }else if(!is.null(nInd)){
     parents = selectInd(pop=pop, nInd=nInd, trait=trait, use=use,
                         sex="B", selectTop=selectTop,
                         returnPop=FALSE, simParam=simParam,
-                        nThreads=nThreads, ...)
+                        nThreads=nThreads, onShortfall=onShortfall, ...)
   }else{
     if(simParam$sexes=="no")
       stop("You must specify nInd when simParam$sexes is `no`")
@@ -333,11 +399,11 @@ selectCross = function(pop, nInd=NULL, nFemale=NULL, nMale=NULL, nCrosses,
     females = selectInd(pop=pop, nInd=nFemale, trait=trait, use=use,
                         sex="F", selectTop=selectTop,
                         returnPop=FALSE, simParam=simParam,
-                        nThreads=nThreads, ...)
+                        nThreads=nThreads, onShortfall=onShortfall, ...)
     males = selectInd(pop=pop, nInd=nMale, trait=trait, use=use,
                       sex="M", selectTop=selectTop,
                       returnPop=FALSE, simParam=simParam,
-                      nThreads=nThreads, ...)
+                      nThreads=nThreads, onShortfall=onShortfall, ...)
     parents = c(females,males)
   }
   
@@ -394,9 +460,7 @@ selectCross = function(pop, nInd=NULL, nFemale=NULL, nMale=NULL, nCrosses,
 #' @export
 makeCross2 = function(females, males, crossPlan, nProgeny=1, simParam=NULL,
                       nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
@@ -446,6 +510,8 @@ makeCross2 = function(females, males, crossPlan, nProgeny=1, simParam=NULL,
             crossPlan[,2],
             simParam$femaleMap,
             simParam$maleMap,
+            .simGenLen(simParam, female=TRUE),
+            .simGenLen(simParam, female=FALSE),
             simParam$isTrackRec,
             females@ploidy,
             males@ploidy,
@@ -532,9 +598,7 @@ randCross2 = function(females, males, nCrosses, nProgeny=1,
                       balance=TRUE, femaleParents=NULL,
                       maleParents=NULL, ignoreSexes=FALSE,
                       simParam=NULL, nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
@@ -647,9 +711,7 @@ randCross2 = function(females, males, nCrosses, nProgeny=1,
 self = function(pop, nProgeny=1, parents=NULL, keepParents=TRUE,
                 simParam=NULL, nThreads=NULL){
   
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
@@ -669,8 +731,15 @@ self = function(pop, nProgeny=1, parents=NULL, keepParents=TRUE,
     parents = 1:pop@nInd
   }else{
     parents = as.integer(parents)
+    # The C++ code indexes the genotypes with these directly, so an index
+    # outside the population would read memory beyond them
+    if(any(is.na(parents)) ||
+       any(parents<1L) ||
+       any(parents>pop@nInd)){
+      stop("Invalid parents")
+    }
   }
-  
+
   if(pop@ploidy%%2L != 0L){
     stop("You can not self aneuploids")
   }
@@ -697,6 +766,8 @@ self = function(pop, nProgeny=1, parents=NULL, keepParents=TRUE,
               crossPlan[,2],
               simParam$femaleMap,
               simParam$maleMap,
+              .simGenLen(simParam, female=TRUE),
+              .simGenLen(simParam, female=FALSE),
               simParam$isTrackRec,
               pop@ploidy,
               pop@ploidy,
@@ -788,9 +859,7 @@ self = function(pop, nProgeny=1, parents=NULL, keepParents=TRUE,
 #' @export
 makeDH = function(pop, nDH=1, useFemale=TRUE, keepParents=TRUE,
                   simParam=NULL, nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
@@ -833,6 +902,7 @@ makeDH = function(pop, nDH=1, useFemale=TRUE, keepParents=TRUE,
   if(useFemale){
     tmp = createDH2(pop@geno, nDH,
                     simParam$femaleMap,
+                    .simGenLen(simParam, female=TRUE),
                     simParam$v,
                     simParam$p,
                     simParam$isTrackRec,
@@ -840,6 +910,7 @@ makeDH = function(pop, nDH=1, useFemale=TRUE, keepParents=TRUE,
   }else{
     tmp = createDH2(pop@geno, nDH,
                     simParam$maleMap,
+                    .simGenLen(simParam, female=FALSE),
                     simParam$v,
                     simParam$p,
                     simParam$isTrackRec,
@@ -1482,9 +1553,7 @@ pedigreeCross = function(founderPop, id, mother, father, matchID=FALSE,
                  "population. Set them on the SimParam instead"))
     }
     
-    if(is.null(simParam)){
-      simParam = get("SP",envir=.GlobalEnv)
-    }
+    simParam = getSimParam(simParam)
     
     if(is.null(nThreads)){
       nThreads = simParam$nThreads
@@ -1692,7 +1761,8 @@ pedigreeCross = function(founderPop, id, mother, father, matchID=FALSE,
                centromere=mapPop@centromere,
                # Crossing breaks inbreeding, and the flag describes how the
                # haplotypes were built rather than what they now are
-               inbred=FALSE))
+               inbred=FALSE,
+               genLen=.getGenLen(mapPop)))
   }
   
   return(output)

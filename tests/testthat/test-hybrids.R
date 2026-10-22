@@ -65,6 +65,75 @@ test_that("calcGCA",{
   expect_equal(nrow(GCA$SCA),1L)
 })
 
+# Phenotypes are supplied directly, so the expected means are known exactly
+# and the summary is tested apart from trait simulation.
+gcaPop = function(mother, father, pheno){
+  pheno = as.matrix(pheno)
+  nInd = length(mother)
+  new("HybridPop",
+      nInd=nInd, nTraits=ncol(pheno),
+      id=paste0("offspring", 1:nInd),
+      mother=mother, father=father,
+      gv=matrix(0, nrow=nInd, ncol=ncol(pheno)),
+      pheno=pheno,
+      gxe=rep(list(NULL), ncol(pheno)))
+}
+
+test_that("MEANS calcGCA averages replicated crosses with a single tester",{
+  pheno = c(10, 14, 20, 24, 30, 34)
+  # Three females crossed with one male, two records per cross
+  pop = gcaPop(mother=rep(c("F1","F2","F3"), each=2),
+               father=rep("M1", 6),
+               pheno=pheno)
+  GCA = calcGCA(pop)
+  expect_equal(GCA$GCAf$id, c("F1","F2","F3"))
+  expect_equal(GCA$GCAf$Trait1, c(12, 22, 32))
+  expect_equal(GCA$GCAm$id, "M1")
+  expect_equal(GCA$GCAm$Trait1, mean(pheno))
+  expect_equal(GCA$SCA$Trait1, c(12, 22, 32))
+
+  # Unequal numbers of records per cross
+  GCA = calcGCA(pop[1:5])
+  expect_equal(GCA$GCAf$id, c("F1","F2","F3"))
+  expect_equal(GCA$GCAf$Trait1, c(12, 22, 30))
+
+  # Reordered offspring keep each mean with its own female
+  GCA = calcGCA(pop[c(6, 1, 4, 3, 5, 2)])
+  expect_equal(GCA$GCAf$id, c("F3","F1","F2"))
+  expect_equal(GCA$GCAf$Trait1, c(32, 12, 22))
+
+  # One record per cross
+  GCA = calcGCA(pop[c(1, 3, 5)])
+  expect_equal(GCA$GCAf$id, c("F1","F2","F3"))
+  expect_equal(GCA$GCAf$Trait1, c(10, 20, 30))
+
+  # One female and one male
+  GCA = calcGCA(pop[1:2])
+  expect_equal(GCA$GCAf$Trait1, 12)
+  expect_equal(GCA$GCAm$Trait1, 12)
+  expect_equal(GCA$SCA$Trait1, 12)
+})
+
+test_that("MEANS calcGCA averages replicated crosses with a single female tester",{
+  # One female crossed with three males, two records per cross, two traits
+  pheno = cbind(c(10, 14, 20, 24, 30, 34), 1:6)
+  pop = gcaPop(mother=rep("F1", 6),
+               father=rep(c("M1","M2","M3"), each=2),
+               pheno=pheno)
+  GCA = calcGCA(pop)
+  expect_equal(dim(GCA$GCAm), c(3L, 3L))
+  expect_equal(GCA$GCAm$id, c("M1","M2","M3"))
+  expect_equal(GCA$GCAm$Trait1, c(12, 22, 32))
+  expect_equal(GCA$GCAm$Trait2, c(1.5, 3.5, 5.5))
+  expect_equal(GCA$GCAf$id, "F1")
+  expect_equal(unname(unlist(GCA$GCAf[1, -1])), colMeans(pheno))
+
+  # Unequal numbers of records per cross
+  GCA = calcGCA(pop[1:5])
+  expect_equal(GCA$GCAm$Trait1, c(12, 22, 30))
+  expect_equal(GCA$GCAm$Trait2, c(1.5, 3.5, 5))
+})
+
 # ---------------------------------------------------------------------------
 # 1. hybridCross with map populations
 # ---------------------------------------------------------------------------
@@ -262,4 +331,69 @@ test_that("ARGS recombination settings are checked and refused for a Pop", {
                "can only be set when females and males")
   # Refusing them leaves the user's SimParam as it was
   expect_equal(SP$v, SimParam$new(d$females)$v)
+})
+
+test_that("REFUSE a hybrid crossPlan outside the populations",{
+  SP = SimParam$new(founderPop=founderPop)
+  SP$nThreads = 1L
+  SP$addTraitA(nQtlPerChr=1,mean=0,var=1)
+  pop = newPop(founderPop,simParam=SP)
+  # returnHybridPop=TRUE does not go through makeCross2, and the C++ code
+  # indexes the genotypes with crossPlan directly
+  bad = list(cbind(c(1,0),c(1,1)),
+             cbind(c(1,5),c(1,1)),
+             cbind(c(1,1),c(1,5)),
+             cbind(c(1,NA),c(1,1)),
+             c(1,2))
+  for(returnHybridPop in c(TRUE,FALSE)){
+    for(crossPlan in bad){
+      expect_error(hybridCross(pop,pop,crossPlan=crossPlan,
+                               returnHybridPop=returnHybridPop,
+                               simParam=SP),
+                   "Invalid crossPlan")
+    }
+    expect_error(hybridCross(pop,pop,crossPlan=cbind("1","9"),
+                             returnHybridPop=returnHybridPop,
+                             simParam=SP),
+                 "Failed to match supplied IDs")
+  }
+  # A crossPlan of IDs works for a HybridPop, as it does for a Pop
+  hybrid = hybridCross(pop,pop,crossPlan=cbind(c("1","2"),c("2","1")),
+                       returnHybridPop=TRUE,simParam=SP)
+  expect_equal(hybrid@id,c("1_2","2_1"))
+  # The C++ code checks the indexes as well
+  expect_error(AlphaSimR:::getHybridGv(SP$traits[[1]],pop,c(1L,0L),
+                                       pop,c(1L,1L),1L),
+               "Invalid parent index")
+  expect_error(AlphaSimR:::getHybridGv(SP$traits[[1]],pop,c(1L,5L),
+                                       pop,c(1L,1L),1L),
+               "Invalid parent index")
+})
+
+# ---------------------------------------------------------------------------
+# 4. Genetic values of hybrids
+# ---------------------------------------------------------------------------
+
+test_that("AGREE hybrid genetic values with their parents' merged genomes",{
+  set.seed(7201)
+  # A hybrid's genetic value is worked out from its parents' genotypes
+  # without making the hybrid. mergeGenome makes it, as one individual
+  # carrying both parents' haplotypes at the summed ploidy level, which is
+  # the scale hybrid genetic values are worked out on, so the two have to
+  # agree up to the order the effects are added in.
+  founder = quickHaplo(nInd=40, nChr=2, segSites=50, inbred=TRUE)
+  SP = SimParam$new(founder)
+  SP$nThreads = 1L
+  SP$addTraitAD(nQtlPerChr=20, meanDD=0.4)
+  SP$addTraitAE(nQtlPerChr=20, relAA=0.5)
+  SP$addTraitAG(nQtlPerChr=20, varGxE=0.5)
+  pop = newPop(founder, simParam=SP)
+  females = pop[1:20]
+  males = pop[21:40]
+  plan = cbind(c(1:20, 4L, 4L), c(20:1, 7L, 13L))
+  hyb = hybridCross(females, males, crossPlan=plan, returnHybridPop=TRUE,
+                    simParam=SP)
+  merged = mergeGenome(females, males, plan, simParam=SP)
+  expect_equal(unname(hyb@gv), unname(merged@gv), tolerance=1e-10)
+  expect_equal(c(hyb@gxe[[3L]]), c(merged@gxe[[3L]]), tolerance=1e-10)
 })

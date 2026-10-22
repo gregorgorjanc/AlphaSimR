@@ -4,8 +4,10 @@
 ^\.github$
 ^\.git$
 ^_pkgdown\.yml$
-^vignettes/web_only$
+^docs$
+^vignettes/articles$
 ^\.positai$
 ^\.claude$
 ^codecov\.yml$
 ^AGENTS\.md$
+^TODO\.txt$

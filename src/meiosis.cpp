@@ -1,4 +1,7 @@
 #include "alphasimr.h"
+#include "genoView.h"
+#include "ibd.h"
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -76,10 +79,15 @@ public:
                arma::uword chrGroup,
                arma::uword chrInd);
   
-  // Access history
+  // Internal accessor with no current callers or R interface;
+  // R code reads histories through pack(),
+  // so R-level tests cannot reach getHist().
   arma::Mat<int> getHist(arma::uword ind, 
                          arma::uword chr,
                          arma::uword par);
+
+  // Packs each individual's history into one integer vector for R
+  Rcpp::List pack();
 };
 
 // Allocates space for history
@@ -108,6 +116,16 @@ arma::Mat<int> RecHist::getHist(arma::uword ind,
                                 arma::uword chr,
                                 arma::uword par){
   return hist(ind)(chr)(par);
+}
+
+// Packs each individual's history into one integer vector for R. Returning
+// the nested field made R allocate about thirty objects per individual.
+Rcpp::List RecHist::pack(){
+  Rcpp::List output(hist.n_elem);
+  for(arma::uword i=0; i<hist.n_elem; ++i){
+    output[i] = packRecord(hist(i));
+  }
+  return output;
 }
 
 // Samples the locations for chiasmata via a gamma process
@@ -296,73 +314,51 @@ arma::field<arma::vec> sampleQuadChiasmata(double exchange, double end, double v
 }
 
 
-// Searches for an interval in x containing value
-// Result reported as left most element of the interval
-// Returns an error if value is smaller than the values of x
-// Returns last element if value is greater than values of x
-// Set left to the smallest value of the interval to search
-arma::uword intervalSearch(const arma::vec& x, double& value, arma::uword left=0){
-  // Check if crossover is before beginning
-  if(x[left]>value){
-    Rcpp::stop("intervalSearch searching in impossible interval");
-  }
-  arma::uword end = x.n_elem-1;
-  
-  // Check if crossover is at or past end
-  if(x[end]<=value){
-    return end;
-  }
-  
-  // Perform search
-  arma::uword right = end;
-  while((right-left)>1){ // Interval can be decreased
-    arma::uword middle = (left + right) / 2;
-    if (x[middle] == value){
-      left = middle;
-      
-      // Check if at the end of the vector
-      if(left<end){
-        // Check for identical values to the right
-        while(x[left+1]==value){
-          left += 1;
-          if(left==end){
-            break;
-          }
-        }
-      }
-      break;
-    } else if (x[middle]>value){
-      right = middle;
-    }else{
-      left = middle;
-    }
-  }
-  return left;
+// Counts the loci in genMap whose positions are at or before value. The
+// search begins at start, which must not exceed the count, so a caller
+// resolving crossovers in increasing order can pass the previous result.
+//
+// Genetic map positions are absolute, so a crossover can fall before the
+// first locus, giving a count of zero, or after the last, giving the number
+// of loci. Neither is an error. The count plus one is the 1-indexed site at
+// which the segment following the crossover begins, which is the form a
+// recombination history records.
+arma::uword countLociBefore(const arma::vec& genMap, double value,
+                            arma::uword start=0){
+  return static_cast<arma::uword>(
+    std::upper_bound(genMap.begin()+start, genMap.end(), value) -
+      genMap.begin());
 }
 
 // Removes hidden crossovers from recombination map
-// Assumes first row is always site 1 and no other row
-// will have a value of 1. This logic is based on 
-// the implementation of intervalSearch.
+// Assumes the first row is site 1 and that sites never decrease. Several
+// rows can share site 1, because every crossover before the first locus is
+// recorded there, and the last of them sets the starting chromosome.
 arma::Mat<int> removeDoubleCO(const arma::Mat<int>& X){
-  if(X.n_rows<3){
+  if(X.n_rows<2){
     return X;
   }
-  
+
   // Initially assume all rows are useful
   arma::Col<int> take(X.n_rows,arma::fill::ones);
-  
+
   // Remove unobserved crossovers (site doesn't change)
-  // Works backward, because the last crossover is observed
-  for(arma::uword i=(X.n_rows-2); i>0; --i){
-    if(X(i,1) == X(i+1,1)){
-      take(i) = 0;
+  // Works backward, because the last crossover is observed. Row 0 is
+  // included so that crossovers before the first locus collapse into it.
+  for(arma::uword i=(X.n_rows-1); i>0; --i){
+    if(X(i-1,1) == X(i,1)){
+      take(i-1) = 0;
     }
   }
   
   // Remove redundant records (chromosome doesn't change)
-  int lastChr = X(0,0);
-  for(arma::uword i=1; i<X.n_rows; ++i){
+  // Starts from the first row kept, which is the last row at site 1
+  arma::uword first = 0;
+  while(take(first) == 0){
+    ++first;
+  }
+  int lastChr = X(first,0);
+  for(arma::uword i=first+1; i<X.n_rows; ++i){
     if(take(i) == 1){
       if(X(i,0) == lastChr){
         take(i) = 0;
@@ -376,13 +372,19 @@ arma::Mat<int> removeDoubleCO(const arma::Mat<int>& X){
 
 // Finds recombination map for a bivalent pair
 // genMap, chromosome genetic map
+// genLen, genetic length of the chromosome
 // v, the interference parameter
 // p, the proportion of non-interfering crossovers
 // rng, the explicit dqrng stream used for all random draws in this call
-arma::Mat<int> findBivalentCO(const arma::vec& genMap, double v, double p,
+//
+// Map positions are absolute, so the chromosome runs from position 0 to
+// genLen, which can lie past the last locus, and chiasmata are sampled over
+// all of it. Those falling before the first locus are resolved to site 1,
+// and those after the last locus affect no locus and are not recorded.
+arma::Mat<int> findBivalentCO(const arma::vec& genMap, double genLen,
+                              double v, double p,
                               alphasimrRng::rngEngine& rng){
-  arma::uword startPos=0, endPos, readChr=0, nCO;
-  double genLen = genMap(genMap.n_elem-1);
+  arma::uword nBefore=0, readChr=0, nCO;
   
   // Find crossover positions
   arma::vec posCO = sampleChiasmata(genLen, v, p, rng);
@@ -403,17 +405,23 @@ arma::Mat<int> findBivalentCO(const arma::vec& genMap, double v, double p,
   }
   
   // Find crossover sites on map
+  // Crossovers are sorted, so once one falls after the last locus every
+  // later one does too
   output.row(0).ones();
+  arma::uword nRows = 1;
   for(arma::uword i=0; i<nCO; ++i){
     ++readChr;
     readChr = readChr%2;
-    endPos = intervalSearch(genMap,posCO(i),startPos);
-    output(i+1,0) = readChr+1;
-    output(i+1,1) = endPos+2;
-    startPos = endPos;
+    nBefore = countLociBefore(genMap,posCO(i),nBefore);
+    if(nBefore==genMap.n_elem){
+      break;
+    }
+    output(nRows,0) = readChr+1;
+    output(nRows,1) = nBefore+1;
+    ++nRows;
   }
   
-  return removeDoubleCO(output);
+  return removeDoubleCO(output.head_rows(nRows));
 }
 
 /*
@@ -429,11 +437,11 @@ arma::Mat<int> findBivalentCO(const arma::vec& genMap, double v, double p,
  * rng is the explicit dqrng stream used for all random draws in this call
  */
 arma::field<arma::Mat<int> > findQuadrivalentCO(const arma::vec& genMap,
+                                                double genLen,
                                                 double centromere, double v,
                                                 double p,
                                                 alphasimrRng::rngEngine& rng){
   arma::field<arma::Mat<int> > output(2);
-  double genLen = genMap(genMap.n_elem-1);
   
   // Sample the exchange point
   double exchange = alphasimrRng::runif(rng) * genLen;
@@ -665,9 +673,23 @@ arma::field<arma::Mat<int> > findQuadrivalentCO(const arma::vec& genMap,
     }
     
     // Fill in crossover map by working from head to tail
-    arma::uword startPos=0, endPos, nCO=0;
+    arma::uword nBefore=0, nCO=0;
     output(i)(0,0) = currentChromosome;
     output(i)(0,1) = 1;
+    
+    // Records a crossover onto the chromosome now being read. The arms are
+    // read from head to tail, so crossovers arrive in increasing order. One
+    // past the last locus affects no locus and is not recorded, and neither
+    // is any after it, which keeps every site in the history within the
+    // chromosome's loci.
+    auto recordCO = [&](double pos){
+      nBefore = countLociBefore(genMap,pos,nBefore);
+      if(nBefore<genMap.n_elem){
+        ++nCO;
+        output(i)(nCO,0) = currentChromosome;
+        output(i)(nCO,1) = nBefore+1;
+      }
+    };
     
     if(currentChromosome<3){ // Start in arm 0
       
@@ -680,22 +702,14 @@ arma::field<arma::Mat<int> > findQuadrivalentCO(const arma::vec& genMap,
           if(chromatidPairs(0)(j,0) == currentChromatid){
             currentChromosome = 2;
             currentChromatid = chromatidPairs(0)(j,1);
-            ++nCO;
-            endPos = intervalSearch(genMap,posCO(0)(j),startPos);
-            output(i)(nCO,0) = currentChromosome;
-            output(i)(nCO,1) = endPos+2;
-            startPos = endPos;
+            recordCO(posCO(0)(j));
           }
           break;
         case 2:
           if(chromatidPairs(0)(j,1) == currentChromatid){
             currentChromosome = 1;
             currentChromatid = chromatidPairs(0)(j,0);
-            ++nCO;
-            endPos = intervalSearch(genMap,posCO(0)(j),startPos);
-            output(i)(nCO,0) = currentChromosome;
-            output(i)(nCO,1) = endPos+2;
-            startPos = endPos;
+            recordCO(posCO(0)(j));
           }
         }
       }
@@ -708,22 +722,14 @@ arma::field<arma::Mat<int> > findQuadrivalentCO(const arma::vec& genMap,
             if(chromatidPairs(3)(j,0) == currentChromatid){
               currentChromosome = 4;
               currentChromatid = chromatidPairs(3)(j,1);
-              ++nCO;
-              endPos = intervalSearch(genMap,posCO(3)(j),startPos);
-              output(i)(nCO,0) = currentChromosome;
-              output(i)(nCO,1) = endPos+2;
-              startPos = endPos;
+              recordCO(posCO(3)(j));
             }
             break;
           case 4:
             if(chromatidPairs(3)(j,1) == currentChromatid){
               currentChromosome = 1;
               currentChromatid = chromatidPairs(3)(j,0);
-              ++nCO;
-              endPos = intervalSearch(genMap,posCO(3)(j),startPos);
-              output(i)(nCO,0) = currentChromosome;
-              output(i)(nCO,1) = endPos+2;
-              startPos = endPos;
+              recordCO(posCO(3)(j));
             }
           }
         }
@@ -734,22 +740,14 @@ arma::field<arma::Mat<int> > findQuadrivalentCO(const arma::vec& genMap,
             if(chromatidPairs(1)(j,0) == currentChromatid){
               currentChromosome = 3;
               currentChromatid = chromatidPairs(1)(j,1);
-              ++nCO;
-              endPos = intervalSearch(genMap,posCO(1)(j),startPos);
-              output(i)(nCO,0) = currentChromosome;
-              output(i)(nCO,1) = endPos+2;
-              startPos = endPos;
+              recordCO(posCO(1)(j));
             }
             break;
           case 3:
             if(chromatidPairs(1)(j,1) == currentChromatid){
               currentChromosome = 2;
               currentChromatid = chromatidPairs(1)(j,0);
-              ++nCO;
-              endPos = intervalSearch(genMap,posCO(1)(j),startPos);
-              output(i)(nCO,0) = currentChromosome;
-              output(i)(nCO,1) = endPos+2;
-              startPos = endPos;
+              recordCO(posCO(1)(j));
             }
           }
         }
@@ -763,22 +761,14 @@ arma::field<arma::Mat<int> > findQuadrivalentCO(const arma::vec& genMap,
           if(chromatidPairs(2)(j,0) == currentChromatid){
             currentChromosome = 4;
             currentChromatid = chromatidPairs(2)(j,1);
-            ++nCO;
-            endPos = intervalSearch(genMap,posCO(2)(j),startPos);
-            output(i)(nCO,0) = currentChromosome;
-            output(i)(nCO,1) = endPos+2;
-            startPos = endPos;
+            recordCO(posCO(2)(j));
           }
           break;
         case 4:
           if(chromatidPairs(2)(j,1) == currentChromatid){
             currentChromosome = 3;
             currentChromatid = chromatidPairs(2)(j,0);
-            ++nCO;
-            endPos = intervalSearch(genMap,posCO(2)(j),startPos);
-            output(i)(nCO,0) = currentChromosome;
-            output(i)(nCO,1) = endPos+2;
-            startPos = endPos;
+            recordCO(posCO(2)(j));
           }
         }
       }
@@ -791,22 +781,14 @@ arma::field<arma::Mat<int> > findQuadrivalentCO(const arma::vec& genMap,
             if(chromatidPairs(3)(j,0) == currentChromatid){
               currentChromosome = 4;
               currentChromatid = chromatidPairs(3)(j,1);
-              ++nCO;
-              endPos = intervalSearch(genMap,posCO(3)(j),startPos);
-              output(i)(nCO,0) = currentChromosome;
-              output(i)(nCO,1) = endPos+2;
-              startPos = endPos;
+              recordCO(posCO(3)(j));
             }
             break;
           case 4:
             if(chromatidPairs(3)(j,1) == currentChromatid){
               currentChromosome = 1;
               currentChromatid = chromatidPairs(3)(j,0);
-              ++nCO;
-              endPos = intervalSearch(genMap,posCO(3)(j),startPos);
-              output(i)(nCO,0) = currentChromosome;
-              output(i)(nCO,1) = endPos+2;
-              startPos = endPos;
+              recordCO(posCO(3)(j));
             }
           }
         }
@@ -817,22 +799,14 @@ arma::field<arma::Mat<int> > findQuadrivalentCO(const arma::vec& genMap,
             if(chromatidPairs(1)(j,0) == currentChromatid){
               currentChromosome = 3;
               currentChromatid = chromatidPairs(1)(j,1);
-              ++nCO;
-              endPos = intervalSearch(genMap,posCO(1)(j),startPos);
-              output(i)(nCO,0) = currentChromosome;
-              output(i)(nCO,1) = endPos+2;
-              startPos = endPos;
+              recordCO(posCO(1)(j));
             }
             break;
           case 3:
             if(chromatidPairs(1)(j,1) == currentChromatid){
               currentChromosome = 2;
               currentChromatid = chromatidPairs(1)(j,0);
-              ++nCO;
-              endPos = intervalSearch(genMap,posCO(1)(j),startPos);
-              output(i)(nCO,0) = currentChromosome;
-              output(i)(nCO,1) = endPos+2;
-              startPos = endPos;
+              recordCO(posCO(1)(j));
             }
           }
         }
@@ -918,15 +892,18 @@ void bivalent(const unsigned char* chr1,
               const unsigned char* chr2,
               arma::uword nBins,
               const arma::vec& genMap,
+              double genLen,
               double v,
               double p,
               unsigned char* output,
               arma::Mat<int>& hist,
               alphasimrRng::rngEngine& rng){
-  hist = findBivalentCO(genMap, v, p, rng);
+  hist = findBivalentCO(genMap, genLen, v, p, rng);
   if(hist.n_rows==1){
-    // No crossovers, so the gamete is a copy of chromosome 1
-    std::memcpy(output, chr1, nBins);
+    // No crossovers between loci, so the gamete is a copy of one chromosome.
+    // It is not always chromosome 1, because crossovers before the first
+    // locus change which chromosome the gamete starts on.
+    std::memcpy(output, (hist(0,0)==1) ? chr1 : chr2, nBins);
   }else{
     int nSites = int(nBins)*8+1;
 
@@ -995,6 +972,7 @@ void quadrivalent(const unsigned char* chr1,
                   const unsigned char* chr4,
                   arma::uword nBins,
                   const arma::vec& genMap,
+                  double genLen,
                   double centromere,
                   double v,
                   double p,
@@ -1006,7 +984,7 @@ void quadrivalent(const unsigned char* chr1,
   const unsigned char* const chr[4] = {chr1, chr2, chr3, chr4};
 
   arma::field<arma::Mat<int> > output;
-  output = findQuadrivalentCO(genMap, centromere, v, p, rng);
+  output = findQuadrivalentCO(genMap, genLen, centromere, v, p, rng);
 
   hist1 = output(0);
   hist2 = output(1);
@@ -1022,6 +1000,8 @@ void quadrivalent(const unsigned char* chr1,
 // father: male parents
 // femaleMap: chromosome genetic maps
 // maleMap: chromosome genetic maps
+// femaleGenLen: chromosome genetic lengths for the female map
+// maleGenLen: chromosome genetic lengths for the male map
 // trackRec: track recombination
 // motherPloidy: ploidy level of mother 
 // fatherPloidy: ploidy level of father
@@ -1031,12 +1011,14 @@ void quadrivalent(const unsigned char* chr1,
 // nThreads: number of threads for parallel computing
 // [[Rcpp::export]]
 Rcpp::List cross(
-    const arma::field<arma::Cube<unsigned char> >& motherGeno, 
+    const Rcpp::List& motherGenoList, 
     arma::uvec mother,
-    const arma::field<arma::Cube<unsigned char> >& fatherGeno, 
+    const Rcpp::List& fatherGenoList, 
     arma::uvec father,
     const arma::field<arma::vec>& femaleMap,
     const arma::field<arma::vec>& maleMap,
+    const arma::vec& femaleGenLen,
+    const arma::vec& maleGenLen,
     bool trackRec,
     arma::uword motherPloidy,
     arma::uword fatherPloidy,
@@ -1046,17 +1028,39 @@ Rcpp::List cross(
     const arma::vec& fatherCentromere,
     double quadProb,
     int nThreads){
+  // The parents' genotypes are read in place. See genoView.h.
+  ConstGenoView motherGeno(motherGenoList);
+  ConstGenoView fatherGeno(fatherGenoList);
+  // The parents pick the genotype slices that meiosis reads through raw
+  // pointers, so they are checked here, before the parallel region. The
+  // indexes are still one based, and a zero or negative index from R has
+  // become 0 or a very large value.
+  if(mother.n_elem!=father.n_elem){
+    Rcpp::stop("mother and father must have the same length");
+  }
+  if((motherGeno.n_elem==0) || (fatherGeno.n_elem!=motherGeno.n_elem)){
+    Rcpp::stop("mother and father genotypes must have the same chromosomes");
+  }
+  // Each chromosome's genetic length is read inside the parallel region
+  if((femaleGenLen.n_elem!=motherGeno.n_elem) ||
+     (maleGenLen.n_elem!=motherGeno.n_elem)){
+    Rcpp::stop("genLen must have one value per chromosome");
+  }
+  if(mother.n_elem>0){
+    if((mother.min()<1) || (mother.max()>motherGeno(0).n_slices) ||
+       (father.min()<1) || (father.max()>fatherGeno(0).n_slices)){
+      Rcpp::stop("Invalid parent index");
+    }
+  }
   mother -= 1; // R to C++
   father -= 1; // R to C++
   arma::uword ploidy = (motherPloidy+fatherPloidy)/2;
   arma::uword nChr = motherGeno.n_elem;
   arma::uword nInd = mother.n_elem;
   //Output data
-  // Sized up front so that gametes are written straight into the output
-  arma::field<arma::Cube<unsigned char> > geno(nChr);
-  for(arma::uword chr=0; chr<nChr; ++chr){
-    geno(chr).set_size(motherGeno(chr).n_rows,ploidy,nInd);
-  }
+  // Sized up front so that gametes are written straight into the output,
+  // which is allocated in R so that it can be returned without a copy
+  NewGeno geno(viewBins(motherGeno),ploidy,nInd);
   RecHist hist;
   if(trackRec){
     hist.setSize(nInd,nChr,ploidy);
@@ -1105,6 +1109,7 @@ Rcpp::List cross(
                      motherGeno(chr).slice_colptr(mother(ind), xm(x+1)),
                      nBins,
                      femaleMap(chr),
+                     femaleGenLen(chr),
                      v,
                      p,
                      tmpGeno.slice_colptr(ind, progenyChr),
@@ -1123,6 +1128,7 @@ Rcpp::List cross(
                      motherGeno(chr).slice_colptr(mother(ind), xm(x+3)),
                      nBins,
                      femaleMap(chr),
+                     femaleGenLen(chr),
                      v,
                      p,
                      tmpGeno.slice_colptr(ind, progenyChr),
@@ -1143,6 +1149,7 @@ Rcpp::List cross(
                          motherGeno(chr).slice_colptr(mother(ind), xm(x+3)),
                          nBins,
                          femaleMap(chr),
+                         femaleGenLen(chr),
                          motherCentromere(chr),
                          v,
                          p,
@@ -1152,13 +1159,19 @@ Rcpp::List cross(
                          hist2,
                          rng);
             if(trackRec){
+              // Both quadrivalent gametes are labeled 1-4 across all four
+              // chromosomes, so each history needs all four mapped back
               hist1.col(0) *= 100; //To avoid conflicts
               hist1.col(0).replace(100,int(xm(x))+1);
               hist1.col(0).replace(200,int(xm(x+1))+1);
+              hist1.col(0).replace(300,int(xm(x+2))+1);
+              hist1.col(0).replace(400,int(xm(x+3))+1);
               hist.addHist(hist1,ind,chr,progenyChr);
               hist2.col(0) *= 100; //To avoid conflicts
-              hist2.col(0).replace(100,int(xm(x+2))+1);
-              hist2.col(0).replace(200,int(xm(x+3))+1);
+              hist2.col(0).replace(100,int(xm(x))+1);
+              hist2.col(0).replace(200,int(xm(x+1))+1);
+              hist2.col(0).replace(300,int(xm(x+2))+1);
+              hist2.col(0).replace(400,int(xm(x+3))+1);
               hist.addHist(hist2,ind,chr,progenyChr+1);
             }
             progenyChr += 2;
@@ -1169,6 +1182,7 @@ Rcpp::List cross(
                    motherGeno(chr).slice_colptr(mother(ind), xm(x+1)),
                    nBins,
                    femaleMap(chr),
+                   femaleGenLen(chr),
                    v,
                    p,
                    tmpGeno.slice_colptr(ind, progenyChr),
@@ -1194,6 +1208,7 @@ Rcpp::List cross(
                      fatherGeno(chr).slice_colptr(father(ind), xf(x+1)),
                      nBins,
                      maleMap(chr),
+                     maleGenLen(chr),
                      v,
                      p,
                      tmpGeno.slice_colptr(ind, progenyChr),
@@ -1212,6 +1227,7 @@ Rcpp::List cross(
                      fatherGeno(chr).slice_colptr(father(ind), xf(x+3)),
                      nBins,
                      maleMap(chr),
+                     maleGenLen(chr),
                      v,
                      p,
                      tmpGeno.slice_colptr(ind, progenyChr),
@@ -1232,6 +1248,7 @@ Rcpp::List cross(
                          fatherGeno(chr).slice_colptr(father(ind), xf(x+3)),
                          nBins,
                          maleMap(chr),
+                         maleGenLen(chr),
                          fatherCentromere(chr),
                          v,
                          p,
@@ -1241,13 +1258,19 @@ Rcpp::List cross(
                          hist2,
                          rng);
             if(trackRec){
+              // Both quadrivalent gametes are labeled 1-4 across all four
+              // chromosomes, so each history needs all four mapped back
               hist1.col(0) *= 100; //To avoid conflicts
               hist1.col(0).replace(100,int(xf(x))+1);
               hist1.col(0).replace(200,int(xf(x+1))+1);
+              hist1.col(0).replace(300,int(xf(x+2))+1);
+              hist1.col(0).replace(400,int(xf(x+3))+1);
               hist.addHist(hist1,ind,chr,progenyChr);
               hist2.col(0) *= 100; //To avoid conflicts
-              hist2.col(0).replace(100,int(xf(x+2))+1);
-              hist2.col(0).replace(200,int(xf(x+3))+1);
+              hist2.col(0).replace(100,int(xf(x))+1);
+              hist2.col(0).replace(200,int(xf(x+1))+1);
+              hist2.col(0).replace(300,int(xf(x+2))+1);
+              hist2.col(0).replace(400,int(xf(x+3))+1);
               hist.addHist(hist2,ind,chr,progenyChr+1);
             }
             progenyChr += 2;
@@ -1258,6 +1281,7 @@ Rcpp::List cross(
                    fatherGeno(chr).slice_colptr(father(ind), xf(x+1)),
                    nBins,
                    maleMap(chr),
+                   maleGenLen(chr),
                    v,
                    p,
                    tmpGeno.slice_colptr(ind, progenyChr),
@@ -1275,20 +1299,31 @@ Rcpp::List cross(
     } //End individual loop
   } //End work loop
   if(trackRec){
-    return Rcpp::List::create(Rcpp::Named("geno")=geno,
-                              Rcpp::Named("recHist")=hist.hist);
+    return Rcpp::List::create(Rcpp::Named("geno")=geno.list(),
+                              Rcpp::Named("recHist")=hist.pack());
   }
-  return Rcpp::List::create(Rcpp::Named("geno")=geno);
+  return Rcpp::List::create(Rcpp::Named("geno")=geno.list());
 }
 
 // Creates DH lines from diploid individuals
 // [[Rcpp::export]]
 Rcpp::List createDH2(
-    const arma::field<arma::Cube<unsigned char> >& geno, 
+    const Rcpp::List& genoList, 
     const arma::uvec& nDH, const arma::field<arma::vec>& genMap, 
-    double v, double p, bool trackRec, int nThreads){
+    const arma::vec& genLen, double v, double p, bool trackRec,
+    int nThreads){
+  // The parents' genotypes are read in place. See genoView.h.
+  ConstGenoView geno(genoList);
   arma::uword nChr = geno.n_elem;
+  // The view, unlike arma::field, does not check its indexes
+  if(nChr == 0){
+    Rcpp::stop("geno must have at least one chromosome");
+  }
   arma::uword nInd = geno(0).n_slices;
+  // Each chromosome's genetic length is read inside the parallel region
+  if(genLen.n_elem != nChr){
+    Rcpp::stop("genLen must have one value per chromosome");
+  }
   // nDH holds one value per individual, so an individual's output slices
   // no longer sit at a fixed stride. They start at the running total of
   // the individuals before it. The offsets are built once, before the
@@ -1301,11 +1336,9 @@ Rcpp::List createDH2(
   arma::uword nOut = arma::accu(nDH);
   arma::uvec offset = arma::cumsum(nDH) - nDH;
   //Output data
-  // Sized up front so that gametes are written straight into the output
-  arma::field<arma::Cube<unsigned char> > output(nChr);
-  for(arma::uword chr=0; chr<nChr; ++chr){
-    output(chr).set_size(geno(chr).n_rows,2,nOut);
-  }
+  // Sized up front so that gametes are written straight into the output,
+  // which is allocated in R so that it can be returned without a copy
+  NewGeno output(viewBins(geno),2,nOut);
   RecHist hist;
   if(trackRec){
     hist.setSize(nOut,nChr,2);
@@ -1340,6 +1373,7 @@ Rcpp::List createDH2(
                  geno(chr).slice_colptr(ind, x(1)),
                  nBins,
                  genMap(chr),
+                 genLen(chr),
                  v,
                  p,
                  tmp.slice_colptr(out, 0),
@@ -1360,21 +1394,32 @@ Rcpp::List createDH2(
     } //End individual loop
   } //End work loop
   if(trackRec){
-    return Rcpp::List::create(Rcpp::Named("geno")=output,
-                              Rcpp::Named("recHist")=hist.hist);
+    return Rcpp::List::create(Rcpp::Named("geno")=output.list(),
+                              Rcpp::Named("recHist")=hist.pack());
   }
-  return Rcpp::List::create(Rcpp::Named("geno")=output);
+  return Rcpp::List::create(Rcpp::Named("geno")=output.list());
 }
 
 // Samples gametes from individuals
 // [[Rcpp::export]]
 Rcpp::List createReducedGenome(
-    const arma::field<arma::Cube<unsigned char> >& geno, 
+    const Rcpp::List& genoList, 
     const arma::uvec& nProgeny, const arma::field<arma::vec>& genMap, 
-    double v, double p, bool trackRec, arma::uword ploidy,  
-    arma::vec& centromere, double quadProb, int nThreads){
+    const arma::vec& genLen, double v, double p, bool trackRec,
+    arma::uword ploidy, arma::vec& centromere, double quadProb,
+    int nThreads){
+  // The parents' genotypes are read in place. See genoView.h.
+  ConstGenoView geno(genoList);
   arma::uword nChr = geno.n_elem;
+  // The view, unlike arma::field, does not check its indexes
+  if(nChr == 0){
+    Rcpp::stop("geno must have at least one chromosome");
+  }
   arma::uword nInd = geno(0).n_slices;
+  // Each chromosome's genetic length is read inside the parallel region
+  if(genLen.n_elem != nChr){
+    Rcpp::stop("genLen must have one value per chromosome");
+  }
   // nProgeny holds one value per individual. Unlike createDH2 the work
   // loop below is partitioned over progeny rather than over individuals,
   // so each output slice has to be able to name its own parent. With a
@@ -1396,11 +1441,9 @@ Rcpp::List createReducedGenome(
     }
   }
   //Output data
-  // Sized up front so that gametes are written straight into the output
-  arma::field<arma::Cube<unsigned char> > output(nChr);
-  for(arma::uword chr=0; chr<nChr; ++chr){
-    output(chr).set_size(geno(chr).n_rows,ploidy/2,nOut);
-  }
+  // Sized up front so that gametes are written straight into the output,
+  // which is allocated in R so that it can be returned without a copy
+  NewGeno output(viewBins(geno),ploidy/2,nOut);
   RecHist hist;
   if(trackRec){
     hist.setSize(nOut,nChr,ploidy/2);
@@ -1441,6 +1484,7 @@ Rcpp::List createReducedGenome(
                      geno(chr).slice_colptr(par, x(y+1)),
                      nBins,
                      genMap(chr),
+                     genLen(chr),
                      v,
                      p,
                      tmpGeno.slice_colptr(ind, progenyChr),
@@ -1459,6 +1503,7 @@ Rcpp::List createReducedGenome(
                      geno(chr).slice_colptr(par, x(y+3)),
                      nBins,
                      genMap(chr),
+                     genLen(chr),
                      v,
                      p,
                      tmpGeno.slice_colptr(ind, progenyChr),
@@ -1479,6 +1524,7 @@ Rcpp::List createReducedGenome(
                          geno(chr).slice_colptr(par, x(y+3)),
                          nBins,
                          genMap(chr),
+                         genLen(chr),
                          centromere(chr),
                          v,
                          p,
@@ -1488,13 +1534,19 @@ Rcpp::List createReducedGenome(
                          hist2,
                          rng);
             if(trackRec){
+              // Both quadrivalent gametes are labeled 1-4 across all four
+              // chromosomes, so each history needs all four mapped back
               hist1.col(0) *= 100; //To avoid conflicts
               hist1.col(0).replace(100,int(x(y))+1);
               hist1.col(0).replace(200,int(x(y+1))+1);
+              hist1.col(0).replace(300,int(x(y+2))+1);
+              hist1.col(0).replace(400,int(x(y+3))+1);
               hist.addHist(hist1,ind,chr,progenyChr);
               hist2.col(0) *= 100; //To avoid conflicts
-              hist2.col(0).replace(100,int(x(y+2))+1);
-              hist2.col(0).replace(200,int(x(y+3))+1);
+              hist2.col(0).replace(100,int(x(y))+1);
+              hist2.col(0).replace(200,int(x(y+1))+1);
+              hist2.col(0).replace(300,int(x(y+2))+1);
+              hist2.col(0).replace(400,int(x(y+3))+1);
               hist.addHist(hist2,ind,chr,progenyChr+1);
             }
             progenyChr += 2;
@@ -1505,6 +1557,7 @@ Rcpp::List createReducedGenome(
                    geno(chr).slice_colptr(par, x(y+1)),
                    nBins,
                    genMap(chr),
+                   genLen(chr),
                    v,
                    p,
                    tmpGeno.slice_colptr(ind, progenyChr),
@@ -1522,8 +1575,8 @@ Rcpp::List createReducedGenome(
     } // End individual loop
   } //End work loop
   if(trackRec){
-    return Rcpp::List::create(Rcpp::Named("geno")=output,
-                              Rcpp::Named("recHist")=hist.hist);
+    return Rcpp::List::create(Rcpp::Named("geno")=output.list(),
+                              Rcpp::Named("recHist")=hist.pack());
   }
-  return Rcpp::List::create(Rcpp::Named("geno")=output);
+  return Rcpp::List::create(Rcpp::Named("geno")=output.list());
 }

@@ -62,8 +62,15 @@ setValidity("RawPop",function(object){
   }
 })
 
-
+# The [ and [<- methods of the population classes carry an explicit alias
+# in the short form, such as [,RawPop-method. Matrix defines [ methods over
+# all four of its arguments, and once its namespace is loaded, as pkgload
+# loads it for roxygen, new [ methods are stored with the full signature and
+# roxygen names their aliases [,RawPop,ANY,ANY,ANY-method. An installed
+# AlphaSimR does not load Matrix, so its methods keep the short signature,
+# and R CMD check reports them as undocumented without the short alias.
 #' @describeIn RawPop Extract RawPop by index
+#' @aliases [,RawPop-method
 setMethod("[",
           signature(x = "RawPop"),
           function(x, i){
@@ -155,12 +162,17 @@ isRawPop = function(x) {
 #' @slot genMap list of chromosome genetic maps
 #' @slot centromere vector of centromere positions
 #' @slot inbred indicates whether the individuals are fully inbred
+#' @slot genLen vector of chromosome genetic lengths in Morgans. A
+#' chromosome runs from position 0 to its genetic length, which can lie
+#' past its last locus. An empty vector means each chromosome ends at its
+#' last locus.
 #'
 #' @export
 setClass("MapPop",
          slots=c(genMap="list",
                  centromere="numeric",
-                 inbred="logical"),
+                 inbred="logical",
+                 genLen="numeric"),
          contains="RawPop")
 
 setValidity("MapPop",function(object){
@@ -174,6 +186,21 @@ setValidity("MapPop",function(object){
                  paste0("nLoci[",i,"]!=length(genMap[[",i,"]]"))
     }
   }
+  # A MapPop saved before genLen existed has no slot, and one built
+  # directly with new() may leave it empty. Both mean that each chromosome
+  # ends at its last locus, so neither is an error.
+  if(.hasSlot(object,"genLen") && length(object@genLen)>0L){
+    if(length(object@genLen)!=object@nChr){
+      errors = c(errors,"length(genLen)!=nChr")
+    }else{
+      lastLocus = .lastLocus(object@genMap)
+      if(any(!is.finite(object@genLen)) ||
+         any(object@genLen<lastLocus)){
+        errors = c(errors,
+                   "genLen must be finite and at least the last locus position")
+      }
+    }
+  }
   if(length(errors)==0){
     return(TRUE)
   }else{
@@ -182,6 +209,7 @@ setValidity("MapPop",function(object){
 })
 
 #' @describeIn MapPop Extract MapPop by index
+#' @aliases [,MapPop-method
 setMethod("[",
           signature(x = "MapPop"),
           function(x, i){
@@ -223,6 +251,9 @@ setMethod("c",
                 if(!isTRUE(all.equal(x@genMap, y@genMap))){
                   stop("genMap does not match")
                 }
+                if(!isTRUE(all.equal(.getGenLen(x), .getGenLen(y)))){
+                  stop("genLen does not match")
+                }
                 x@nInd = x@nInd+y@nInd
                 geno = mergeGeno(x@geno,y@geno)
                 dim(geno) = NULL # Account for matrix bug in RcppArmadillo
@@ -233,6 +264,24 @@ setMethod("c",
             return(x)
           }
 )
+
+# The position of each chromosome's last locus, or 0 for a chromosome with
+# no loci
+.lastLocus = function(genMap){
+  return(vapply(genMap,
+                function(x) if(length(x)>0L) max(x) else 0,
+                numeric(1), USE.NAMES=FALSE))
+}
+
+# The genetic length of each chromosome of a MapPop. A MapPop saved before
+# genLen existed has no slot, and one built directly with new() may leave it
+# empty, so both fall back to the position of the last locus.
+.getGenLen = function(mapPop){
+  if(.hasSlot(mapPop,"genLen") && length(mapPop@genLen)>0L){
+    return(unname(mapPop@genLen))
+  }
+  return(.lastLocus(mapPop@genMap))
+}
 
 #' @describeIn MapPop Test if object is of a MapPop class
 #' @export
@@ -294,6 +343,7 @@ setValidity("NamedMapPop",function(object){
 })
 
 #' @describeIn NamedMapPop Extract NamedMapPop by index or id
+#' @aliases [,NamedMapPop-method
 setMethod("[",
           signature(x = "NamedMapPop"),
           function(x, i){
@@ -343,6 +393,9 @@ setMethod("c",
                 if(!isTRUE(all.equal(x@genMap, y@genMap))){
                   stop("genMap does not match")
                 }
+                if(!isTRUE(all.equal(.getGenLen(x), .getGenLen(y)))){
+                  stop("genLen does not match")
+                }
                 x@nInd = x@nInd+y@nInd
                 x@id = c(x@id, y@id)
                 x@mother = c(x@mother, y@mother)
@@ -391,9 +444,13 @@ cChr = function(...){
         if(x@ploidy!=y@ploidy){
           stop("ploidy does not match")
         }
+        # Read before the maps are joined, because an empty genLen is
+        # filled in from the maps
+        genLen = c(.getGenLen(x),.getGenLen(y))
         x@nChr = x@nChr+y@nChr
         x@geno = c(x@geno,y@geno)
         x@genMap = c(x@genMap,y@genMap)
+        x@genLen = genLen
         x@centromere = c(x@centromere,y@centromere)
         x@nLoci = c(x@nLoci,y@nLoci)
         x@inbred = x@inbred & y@inbred
@@ -572,6 +629,7 @@ validPopContent = function(object){
 }
 
 #' @describeIn Pop Extract Pop by index or id
+#' @aliases [,Pop-method
 setMethod("[",
           signature(x = "Pop"),
           function(x, i){
@@ -721,9 +779,7 @@ setMethod("length",
 #' emptyPop = newPop(ploidy=2L, simParam=SP)
 #' @export
 newPop = function(rawPop,ploidy=NULL,simParam=NULL,nThreads=NULL,...){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -771,9 +827,7 @@ newPop = function(rawPop,ploidy=NULL,simParam=NULL,nThreads=NULL,...){
                    iMother=NULL, iFather=NULL, isDH=NULL,
                    femaleParentPop=NULL, maleParentPop=NULL,
                    hist=NULL, simParam=NULL, nThreads=NULL,...){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -951,9 +1005,7 @@ newPop = function(rawPop,ploidy=NULL,simParam=NULL,nThreads=NULL,...){
 #'
 #' @export
 resetPop = function(pop,simParam=NULL,nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -979,12 +1031,20 @@ resetPop = function(pop,simParam=NULL,nThreads=NULL){
                   ncol=simParam$nTraits)
   pop@fixEff = rep(1L,pop@nInd)
 
-  # Calculate genetic values
-  for(i in seq_len(simParam$nTraits)){
-    tmp = getGv(simParam$traits[[i]],pop,nThreads)
-    pop@gv[,i] = tmp[[1]]
-    if(length(tmp)>1){
-      pop@gxe[[i]] = tmp[[2]]
+  # Calculate genetic values the same way .newPop does. Traits sharing loci
+  # are worked out together there, and the method chosen for them can differ
+  # in the last few bits from the one chosen for a trait on its own, so going
+  # trait by trait through getGv would not reproduce the values newPop gives.
+  if(simParam$nTraits>=1){
+    tmp = getGvIndex(pop, simParam$traits, simParam$activeQtl,
+                     simParam$qtlIndex, simParam$nTraits, nThreads)
+    pop@gv[] = tmp[[1]]
+    gxeTmp = tmp[[2]]
+    dim(gxeTmp) = NULL # Account for matrix bug in RcppArmadillo
+    for(i in seq_len(simParam$nTraits)){
+      if(.hasSlot(simParam$traits[[i]], "gxeEff")){
+        pop@gxe[[i]] = gxeTmp[[i]]
+      }
     }
   }
 
@@ -1050,9 +1110,7 @@ isPop = function(x) {
 #'
 #' @export
 newEmptyPop = function(ploidy=2L, simParam=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP", envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
 
   # Create 0 x nTrait matrix with trait names
   # For pheno and gv slots
@@ -1243,6 +1301,7 @@ setMethod("show",
 )
 
 #' @describeIn MultiPop Subset MultiPop by index
+#' @aliases [,MultiPop-method
 setMethod("[",
           signature(x = "MultiPop"),
           function(x, i){
@@ -1279,6 +1338,7 @@ setMethod("names", signature(x = "MultiPop"), function(x) {
 })
 
 #' @describeIn MultiPop Replace contents of a subset of elements in MultiPop
+#' @aliases [<-,MultiPop-method
 setReplaceMethod("[", signature(x = "MultiPop"), function(x, i, value) {
   # Deletion
   if (is.null(value)) {
@@ -1573,14 +1633,15 @@ unnameMultiPop = function(x, level = Inf) {
         !is.numeric(level) ||
           is.na(level) ||
           level < 1 ||
-          level != as.integer(level)
+          level != trunc(level) ||
+          abs(level) > .Machine$integer.max
       ) {
         stop("level must be a positive integer or Inf")
       }
       if (level > md) {
         stop(sprintf("requested level exceed max depth of x (%d)", md))
       }
-      levels = as.integer(level)
+      levels = trunc(level)
     }
   } else {
     if (!is.numeric(level) || any(is.na(level)) || any(level <= 0)) {
@@ -1595,7 +1656,7 @@ unnameMultiPop = function(x, level = Inf) {
     if (any(level > md)) {
       stop(sprintf("requested level(s) exceed max depth of x (%d)", md))
     }
-    levels = as.integer(unique(level))
+    levels = trunc(unique(level))
   }
 
   # Recursively unname pops at specified level(s)

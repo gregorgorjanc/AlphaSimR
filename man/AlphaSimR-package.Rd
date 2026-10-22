@@ -21,7 +21,7 @@ demographic history [Chen et al. (2009) <doi:10.1101/gr.083634.108>].
 
 Please see the introductory vignette for instructions for using this package.
 The vignette can be viewed using the following command:
-\code{vignette("intro",package="AlphaSimR")}
+\code{vignette("AlphaSimR",package="AlphaSimR")}
 }
 \seealso{
 Useful links:
@@ -51,6 +51,8 @@ Other contributors:
   \item Philip Greenspoon (\href{https://orcid.org/0000-0001-6284-7248}{ORCID}) [contributor]
   \item Ros Craddock (\href{https://orcid.org/0009-0004-1578-1580}{ORCID}) [contributor]
   \item Jana Obsteter (\href{https://orcid.org/0000-0003-1511-3916}{ORCID}) [contributor]
+  \item Masoud Ghaderi [contributor]
+  \item Daniel Ariza Suarez [contributor]
   \item Gary Chen (Author of the bundled MaCS software, see LICENSE.note) [contributor, copyright holder]
 }
 

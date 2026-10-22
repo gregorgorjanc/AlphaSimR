@@ -49,12 +49,50 @@ combined = c(setPheno(pop[1:200], reps = 1, simParam = SP),
 nInd(combined)
 
 ## -----------------------------------------------------------------------------
-ans2 = RRBLUP2(trainPop, Vu = ans@Vu[1, 1], Ve = ans@Ve[1, 1],
-               useEM = FALSE, simParam = SP)
+SP2 = SimParam$new(founderPop)
+
+## ----include=FALSE------------------------------------------------------------
+SP2$nThreads = 1L
+
+## -----------------------------------------------------------------------------
+SP2$restrSegSites(minQtlPerChr = 20, minSnpPerChr = 50, overlap = FALSE)
+SP2$addTraitAD(nQtlPerChr = 20, mean = c(0, 0), var = c(1, 1),
+               meanDD = c(0.4, 0.4), varDD = c(0.04, 0.04),
+               corA = matrix(c(1, 0.7, 0.7, 1), nrow = 2))
+SP2$addSnpChip(nSnpPerChr = 50)
+SP2$setVarE(h2 = c(0.4, 0.1))
+
+pop2 = newPop(founderPop, simParam = SP2)
+trainPop2 = setPheno(pop2[1:400], simParam = SP2)
+candidates2 = pop2[401:500]
+
+mvModel = RRBLUP_D(trainPop2, traits = 1:2, simParam = SP2)
+candidates2 = setEBV(candidates2, mvModel, simParam = SP2)
+
+# One column of estimates per trait
+diag(cor(ebv(candidates2), gv(candidates2)))
+
+## -----------------------------------------------------------------------------
+round(mvModel@Vu, 5)
+
+## -----------------------------------------------------------------------------
+ans2 = RRBLUP(trainPop, varComp = ans, simParam = SP)
 
 candidates = setEBV(candidates, ans2, simParam = SP)
 
 cor(ebv(candidates)[, 1], gv(candidates)[, 1])
+
+## -----------------------------------------------------------------------------
+mvFast = RRBLUP_D(trainPop2, traits = 1:2, fastMode = TRUE,
+                  varComp = mvModel, simParam = SP2)
+candidatesFast = setEBV(candidates2, mvFast, simParam = SP2)
+
+# The default mode's predictions and fast mode's agree
+diag(cor(ebv(candidatesFast), ebv(candidates2)))
+
+## ----eval=FALSE---------------------------------------------------------------
+# mvFast = RRBLUP_D(trainPop2, traits = 1:2, fastMode = TRUE,
+#                   Vu = mvModel@Vu, Ve = mvModel@Ve, simParam = SP2)
 
 ## ----eval=FALSE---------------------------------------------------------------
 # # Predict every DH and advance the best to the first yield trial
@@ -82,6 +120,16 @@ cor(ebv(candidates)[, 1], gv(candidates)[, 1])
 #   # Fixed size: drop the oldest year of records
 #   nNew = c(PYT, AYT, EYT)@nInd
 #   trainPop = c(trainPop[-(1:nNew)], PYT, AYT, EYT)
+# }
+
+## ----eval=FALSE---------------------------------------------------------------
+# if (cycle %% 5 == 1) {
+#   # Estimate the variance components afresh
+#   gsModel = RRBLUP(trainPop, fastMode = TRUE, simParam = SP)
+# } else {
+#   # Reuse the last estimates
+#   gsModel = RRBLUP(trainPop, fastMode = TRUE, varComp = gsModel,
+#                    simParam = SP)
 # }
 
 ## -----------------------------------------------------------------------------
@@ -130,9 +178,10 @@ trainPop = setEBV(trainPop, ans, simParam = SP)
 cor(ebv(trainPop)[, 1], gv(trainPop)[, 1])
 
 ## -----------------------------------------------------------------------------
-RRBLUPMemUse(nInd = 5000, nMarker = 2000, model = "fastRRBLUP")
+RRBLUPMemUse(nInd = 5000, nMarker = 2000, model = "RRBLUP", fastMode = TRUE)
 RRBLUPMemUse(nInd = 5000, nMarker = 2000, model = "RRBLUP")
 RRBLUPMemUse(nInd = 5000, nMarker = 2000, model = "RRBLUP_SCA")
+RRBLUPMemUse(nInd = 5000, nMarker = 2000, model = "RRBLUP_SCA", fastMode = TRUE)
 
 ## -----------------------------------------------------------------------------
 class(ans)

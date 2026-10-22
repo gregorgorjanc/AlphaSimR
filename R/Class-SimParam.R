@@ -4,6 +4,107 @@
 #' Container for global simulation parameters. Saving this object
 #' as SP will allow it to be accessed by function defaults.
 #'
+#' A simulation starts by creating a new \code{SimParam} object with
+#' \code{SimParam$new()} and a founder population. It is recommended
+#' that you save the object with the name \code{SP}, because subsequent
+#' functions will check your global environment for an object of this
+#' name if their \code{simParam} arguments are \code{NULL}. This allows
+#' you to call these functions without explicitly supplying a
+#' \code{simParam} argument with every call.
+#'
+#' The object is then changed through its methods, such as
+#' \code{SP$addTraitA()}, each of which has its own help page.
+#'
+#' @evalRd .simParamUsage("initialize", call="SimParam$new")
+#'
+#' @param founderPop an object of \code{\link{MapPop-class}}
+#'
+#' @details
+#' \subsection{Methods by task}{
+#' \describe{
+#'   \item{Starting a simulation}{
+#'     \code{\link[=SimParam-setSexes]{setSexes()}},
+#'     \code{\link[=SimParam-setTrackPed]{setTrackPed()}},
+#'     \code{\link[=SimParam-setTrackRec]{setTrackRec()}},
+#'     \code{\link[=SimParam-resetPed]{resetPed()}}}
+#'   \item{Adding traits}{
+#'     \code{\link[=SimParam-addTraitA]{addTraitA()}},
+#'     \code{\link[=SimParam-addTraitAD]{addTraitAD()}},
+#'     \code{\link[=SimParam-addTraitAE]{addTraitAE()}},
+#'     \code{\link[=SimParam-addTraitADE]{addTraitADE()}},
+#'     \code{\link[=SimParam-addTraitAG]{addTraitAG()}},
+#'     \code{\link[=SimParam-addTraitADG]{addTraitADG()}},
+#'     \code{\link[=SimParam-addTraitAEG]{addTraitAEG()}},
+#'     \code{\link[=SimParam-addTraitADEG]{addTraitADEG()}},
+#'     \code{\link[=SimParam-altAddTraitAD]{altAddTraitAD()}},
+#'     \code{\link[=SimParam-manAddTrait]{manAddTrait()}},
+#'     \code{\link[=SimParam-importTrait]{importTrait()}}.
+#'     Each \code{addTrait} method models additive effects plus the
+#'     effects named in its suffix: D for dominance, E for epistasis and
+#'     G for genotype-by-environment interaction.}
+#'   \item{Phenotypes}{
+#'     \code{\link[=SimParam-setVarE]{setVarE()}},
+#'     \code{\link[=SimParam-setCorE]{setCorE()}} (deprecated)}
+#'   \item{Choosing loci and SNP chips}{
+#'     \code{\link[=SimParam-restrSegSites]{restrSegSites()}},
+#'     \code{\link[=SimParam-addSnpChip]{addSnpChip()}},
+#'     \code{\link[=SimParam-addSnpChipByName]{addSnpChipByName()}},
+#'     \code{\link[=SimParam-addStructuredSnpChip]{addStructuredSnpChip()}},
+#'     \code{\link[=SimParam-setFounderHap]{setFounderHap()}}}
+#'   \item{Genetic maps and recombination}{
+#'     \code{\link[=SimParam-setRecombRatio]{setRecombRatio()}},
+#'     \code{\link[=SimParam-switchGenMap]{switchGenMap()}},
+#'     \code{\link[=SimParam-switchFemaleMap]{switchFemaleMap()}},
+#'     \code{\link[=SimParam-switchMaleMap]{switchMaleMap()}}}
+#'   \item{Changing traits}{
+#'     \code{\link[=SimParam-switchTrait]{switchTrait()}},
+#'     \code{\link[=SimParam-removeTrait]{removeTrait()}},
+#'     \code{\link[=SimParam-rescaleTraits]{rescaleTraits()}}}
+#' }
+#' The methods \code{addToRec()}, \code{ibdHaplo()},
+#' \code{updateLastId()} and \code{addToPed()} are for use by
+#' AlphaSimR itself and are not documented.
+#' }
+#'
+#' @examples
+#' #Create founder haplotypes
+#' founderPop = quickHaplo(nInd=10, nChr=1, segSites=20)
+#'
+#' #Set simulation parameters
+#' SP = SimParam$new(founderPop)
+#' \dontshow{SP$nThreads = 1L}
+#'
+#' #Settings for how individuals are created and recorded. Make these
+#' #before creating any populations.
+#' SP$setTrackPed(TRUE) #Record the pedigree
+#' SP$setTrackRec(TRUE) #Also record recombination
+#' SP$setSexes("yes_sys") #Assign sexes systematically
+#' SP$setRecombRatio(2) #Twice as much recombination in females
+#'
+#' #Keep SNPs and QTL on different segregating sites
+#' SP$restrSegSites(minQtlPerChr=10, minSnpPerChr=10)
+#'
+#' #Add SNP chips, chosen at random or by marker name
+#' SP$addSnpChip(5)
+#' SP$addSnpChipByName(getSnpMap(snpChip=1, simParam=SP)$id[1:2])
+#'
+#' #Add traits, one for each trait model
+#' SP$addTraitA(10)
+#' SP$addTraitAD(10, meanDD=0.5)
+#' SP$addTraitAE(10, relAA=0.1)
+#' SP$addTraitADE(10)
+#' SP$addTraitAG(10, varGxE=2)
+#' SP$addTraitADG(10, meanDD=0.5, varGxE=2)
+#' SP$addTraitAEG(10, varGxE=2)
+#' SP$addTraitADEG(10, meanDD=0.5, varGxE=2)
+#'
+#' #Set default error variances from heritabilities, used by setPheno
+#' SP$setVarE(h2=rep(0.5, SP$nTraits))
+#'
+#' #Create a population
+#' pop = newPop(founderPop, simParam=SP)
+#' meanP(pop)
+#'
 #' @export
 SimParam = R6Class(
   "SimParam",
@@ -62,25 +163,9 @@ SimParam = R6Class(
     #' See \code{\link{asCategorical}} for an example.
     finalizePheno = "function",
 
-    #' @description Starts the process of building a new simulation
-    #' by creating a new \code{SimParam} object and assigning a founder
-    #' population to the class. It is recommended that you save the
-    #' object with the name \code{SP}, because subsequent functions will
-    #' check your global environment for an object of this name if
-    #' their \code{simParam} arguments are \code{NULL}. This allows you
-    #' to call these functions without explicitly supplying a \code{simParam}
-    #' argument with every call.
-    #'
-    #' @param founderPop an object of \code{\link{MapPop-class}}
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
     initialize = function(founderPop){
-      stopifnot(is(founderPop, "MapPop"))
+      stopifnot("founderPop must be a MapPop, such as one made by runMacs, quickHaplo or importHaplo"=
+                  is(founderPop, "MapPop"))
 
       # Public items
       self$nThreads = getNumThreads()
@@ -100,11 +185,14 @@ SimParam = R6Class(
       private$.traits = list()
       private$.segSites = founderPop@nLoci
       private$.sexes = "no"
-      private$.femaleMap = lapply(founderPop@genMap, function(x) x-x[1]) # Set position 1 to 0
+      .checkGenMap(founderPop@genMap)
+      private$.femaleMap = founderPop@genMap
       private$.maleMap = NULL
       private$.sepMap = FALSE
       private$.femaleCentromere = founderPop@centromere
       private$.maleCentromere = NULL
+      private$.femaleGenLen = .getGenLen(founderPop)
+      private$.maleGenLen = NULL
       private$.lastId = 0L
       private$.isTrackPed = FALSE
       private$.pedigree = matrix(NA_integer_,nrow=0,ncol=3)
@@ -118,33 +206,16 @@ SimParam = R6Class(
       private$.hasHap = logical()
       private$.hap = list()
       private$.isFounder = logical()
+      private$.pedF = numeric()
+      private$.pedResets = integer()
       private$.activeQtl = NULL
       private$.qtlIndex = list()
 
       invisible(self)
     },
 
-    #' @description Sets pedigree tracking for the simulation.
-    #' By default pedigree tracking is turned off. When turned on,
-    #' the pedigree of all individuals created will be tracked,
-    #' except those created by \code{\link{hybridCross}}. Turning
-    #' off pedigree tracking will turn off recombination tracking
-    #' if it is turned on.
-    #'
-    #' @param isTrackPed should pedigree tracking be on.
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$setTrackPed(TRUE)
     setTrackPed = function(isTrackPed, force=FALSE){
-      stopifnot(is.logical(isTrackPed))
+      stopifnot("isTrackPed must be TRUE or FALSE"=is.logical(isTrackPed))
       if(!force){
         private$.isRunning()
       }
@@ -155,27 +226,8 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description Sets recombination tracking for the simulation.
-    #' By default recombination tracking is turned off. When turned
-    #' on recombination tracking will also turn on pedigree tracking.
-    #' Recombination tracking keeps records of all individuals created,
-    #' except those created by \code{\link{hybridCross}}, because their
-    #' pedigree is not tracked.
-    #'
-    #' @param isTrackRec should recombination tracking be on.
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$setTrackRec(TRUE)
     setTrackRec = function(isTrackRec, force=FALSE){
-      stopifnot(is.logical(isTrackRec))
+      stopifnot("isTrackRec must be TRUE or FALSE"=is.logical(isTrackRec))
       if(!force){
         private$.isRunning()
       }
@@ -186,45 +238,25 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description Resets the internal lastId, the pedigree
-    #' and recombination tracking (if in use) to the
-    #' supplied lastId. Be careful using this function because
-    #' it may introduce a bug if you use individuals from
-    #' the deleted portion of the pedigree.
-    #'
-    #' @param lastId last ID to include in pedigree
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #'
-    #' #Create population
-    #' pop = newPop(founderPop, simParam=SP)
-    #' pop@id # 1:10
-    #'
-    #' #Create another population after reseting pedigree
-    #' SP$resetPed()
-    #' pop2 = newPop(founderPop, simParam=SP)
-    #' pop2@id # 1:10
     resetPed =function(lastId=0L){
       private$.lastId = lastId
+      # Kept for pedigree BLUP fits, which must not match individuals that
+      # take the iids of discarded ones; see pedResets
+      private$.pedResets = c(private$.pedResets, as.integer(lastId))
       private$.pedigree = private$.pedigree[0:lastId,,drop=FALSE]
       if(private$.isTrackRec){
         private$.recHist = private$.recHist[0:lastId]
       }
-      # .hasHap and .isFounder are indexed by iid and .hap is keyed by id,
-      # so they have to be cut back with the pedigree. Left in place, the
-      # next individual to take a reused iid inherits the old individual's
-      # haplotype record.
+      # .hasHap, .isFounder and .hap are indexed by iid, so they have to be
+      # cut back with the pedigree. Left in place, the next individual to
+      # take a reused iid inherits the old individual's haplotype record.
       private$.hasHap = private$.hasHap[seq_len(lastId)]
       private$.isFounder = private$.isFounder[seq_len(lastId)]
-      if(length(private$.hap)>0L){
-        private$.hap =
-          private$.hap[as.integer(names(private$.hap))<=lastId]
+      if(length(private$.hap)>lastId){
+        private$.hap = private$.hap[seq_len(lastId)]
+      }
+      if(length(private$.pedF)>lastId){
+        private$.pedF = private$.pedF[seq_len(lastId)]
       }
       if(lastId==0L){
         private$.lastHaplo = 0L
@@ -232,47 +264,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description Sets restrictions on which segregating sites can
-    #' serve as a SNP and/or QTL. The default behavior of AlphaSimR is
-    #' to randomly sample QTL or SNP from all eligible sites and then
-    #' mark the sampled sites ineligible to be sampled as the other
-    #' type (e.g. if a site is sampled as a QTL it will be marked as
-    #' ineligible to be sampled as a SNP). This behavior is designed
-    #' to produce the most challenging scenario for genomic selection
-    #' when the markers used for prediction are not causal.
-    #'
-    #' Setting overlap=TRUE will prevent the addition of loci to the
-    #' ineligible list, but it won't remove sites already added to these
-    #' lists. Thus, timing of when restrSegSites is called matters. It
-    #' should be called before any addTrait or addSnpChip functions with
-    #' the overlap=TRUE argument to freely allow loci to overlap.
-    #'
-    #' The minQtlPerChr and minSnpPerChr arguments can be used with
-    #' overlap=FALSE to preallocate sites as QTL and SNP respectively. This
-    #' option is useful when simulating multiple traits and/or SNP chips,
-    #' because it can be used to guarantee that enough eligible sites are
-    #' available when running addTrait and or addSnpChip functions.
-    #'
-    #' @param minQtlPerChr the minimum number of segregating sites for
-    #' QTLs. Can be a single value or a vector of values for each chromosome.
-    #' @param minSnpPerChr the minimum number of segregating sites for SNPs.
-    #' Can be a single value or a vector of values for each chromosome.
-    #' @param excludeQtl an optional vector of segregating site names to
-    #' exclude from consideration as a viable QTL.
-    #' @param excludeSnp an optional vector of segregating site names to
-    #' exclude from consideration as a viable SNP.
-    #' @param overlap should SNP and QTL sites be allowed to overlap.
-    #' @param minSnpFreq minimum allowable frequency for SNP loci.
-    #' No minimum SNP frequency is used if value is NULL.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$restrSegSites(minQtlPerChr=5, minSnpPerChr=5)
     restrSegSites = function(minQtlPerChr=NULL, minSnpPerChr=NULL, excludeQtl=NULL,
                              excludeSnp=NULL, overlap=FALSE, minSnpFreq=NULL){
       # Handle any named QTL exclusions
@@ -321,14 +312,16 @@ SimParam = R6Class(
           if(length(minSnpPerChr)==1){
             minSnpPerChr = rep(minSnpPerChr,self$nChr)
           }else{
-            stopifnot(length(minSnpPerChr)==self$nChr)
+            stopifnot("minSnpPerChr must have length 1 or nChr"=
+                        length(minSnpPerChr)==self$nChr)
           }
         }
         if(!is.null(minQtlPerChr)){
           if(length(minQtlPerChr)==1){
             minQtlPerChr = rep(minQtlPerChr,self$nChr)
           }else{
-            stopifnot(length(minQtlPerChr)==self$nChr)
+            stopifnot("minQtlPerChr must have length 1 or nChr"=
+                        length(minQtlPerChr)==self$nChr)
           }
         }
 
@@ -345,28 +338,6 @@ SimParam = R6Class(
       }
     },
 
-    #' @description Changes how sexes are determined in the simulation.
-    #' The default value is "no", indicating all individuals are hermaphrodites.
-    #' To add sexes to the simulation, run this function with "yes_sys" or
-    #' "yes_rand". The value "yes_sys" will systematically assign
-    #' sexes to newly created individuals as first male and then female.
-    #' Populations with an odd number of individuals will have one more male than
-    #' female. The value "yes_rand" will randomly assign a sex to each
-    #' individual.
-    #'
-    #' @param sexes acceptable values are "no", "yes_sys", or
-    #' "yes_rand"
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$setSexes("yes_sys")
     setSexes = function(sexes, force=FALSE){
       if(!force){
         private$.isRunning()
@@ -384,37 +355,25 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Allows for the manual setting of founder haplotypes. This functionality
-    #' is not fully documented, because it is still experimental.
-    #'
-    #' @param hapMap a list of founder haplotypes
     setFounderHap = function(hapMap){
-      private$.hap = hapMap
-      private$.hasHap = rep(TRUE, length(hapMap))
-      private$.isFounder = rep(FALSE, length(hapMap))
+      n = length(hapMap)
+      if(is.null(names(hapMap))){
+        iid = seq_len(n)
+      }else{
+        iid = suppressWarnings(as.integer(names(hapMap)))
+        if(anyNA(iid) || anyDuplicated(iid) || any(iid<1L | iid>n)){
+          stop("names of hapMap must be the internal IDs 1 to ", n)
+        }
+      }
+      # The cache is indexed by iid and held packed
+      hap = vector("list", n)
+      hap[iid] = packHist(hapMap)
+      private$.hap = hap
+      private$.hasHap = rep(TRUE, n)
+      private$.isFounder = rep(FALSE, n)
       invisible(self)
     },
 
-    #' @description
-    #' Randomly assigns eligible SNPs to a SNP chip
-    #'
-    #' @param nSnpPerChr number of SNPs per chromosome.
-    #' Can be a single value or nChr values.
-    #' @param minSnpFreq minimum allowable frequency for SNP loci.
-    #' If NULL, no minimum frequency is used.
-    #' @param refPop reference population for calculating SNP
-    #' frequency. If NULL, the founder population is used.
-    #' @param name optional name for chip
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addSnpChip(10)
     addSnpChip = function(nSnpPerChr, minSnpFreq=NULL, refPop=NULL, name=NULL){
       if(length(nSnpPerChr)==1){
         nSnpPerChr = rep(nSnpPerChr,self$nChr)
@@ -429,30 +388,17 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Assigns SNPs to a SNP chip by supplying marker names. This function does
-    #' check against excluded SNPs and will not add the SNPs to the list of
-    #' excluded QTL for the purpose of avoiding overlap between SNPs and QTL.
-    #' Excluding these SNPs from being used as QTL can be accomplished using
-    #' the excludeQtl argument in SimParam's restrSegSites function.
-    #'
-    #' @param markers a vector of names for the markers
-    #' @param name optional name for chip
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addSnpChipByName(c("1_1","1_3"))
     addSnpChipByName = function(markers, name=NULL){
       genMap = private$.femaleMap
 
       # Check that the markers are present on the map
       genMapMarkerNames = unlist(lapply(genMap, names))
-      stopifnot(all(markers%in%genMapMarkerNames))
+      missing = setdiff(markers, genMapMarkerNames)
+      if(length(missing)>0L){
+        stop("markers not found on the genetic map: ",
+             paste(head(missing, 5L), collapse=", "),
+             if(length(missing)>5L) paste0(" and ", length(missing)-5L, " more"))
+      }
 
       # Create lociPerChr and lociLoc
       lociPerChr = integer(length(genMap))
@@ -488,16 +434,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Randomly selects the number of snps in structure and then
-    #' assigns them to chips based on structure
-    #'
-    #' @param nSnpPerChr number of SNPs per chromosome.
-    #' Can be a single value or nChr values.
-    #' @param structure a matrix.  Rows are snp chips, columns are chips.
-    #' If value is true then that snp is on that chip.
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
     addStructuredSnpChip = function(nSnpPerChr,structure,force=FALSE){
       if(!force){
         private$.isRunning()
@@ -505,15 +441,18 @@ SimParam = R6Class(
       if(length(nSnpPerChr)==1){
         nSnpPerChr = rep(nSnpPerChr,self$nChr)
       }
-      stopifnot(length(nSnpPerChr)==self$nChr)
+      stopifnot("nSnpPerChr must have length 1 or nChr"=
+                  length(nSnpPerChr)==self$nChr)
       # There is no potSnp field, so the eligible sites are worked out
       # here the same way restrSegSites does it: every segregating site on
       # the chromosome that has not been marked an invalid SNP.
       potSnp = lapply(seq_len(self$nChr), function(i){
         setdiff(1:private$.segSites[i], self$invalidSnp[[i]])
       })
-      stopifnot(vapply(potSnp,length,integer(1))>=nSnpPerChr)
-      stopifnot(dim(structure)[2]==sum(nSnpPerChr))
+      stopifnot("nSnpPerChr is more than the sites available for SNPs on a chromosome"=
+                  vapply(potSnp,length,integer(1))>=nSnpPerChr)
+      stopifnot("structure must have one column per SNP, sum(nSnpPerChr)"=
+                  dim(structure)[2]==sum(nSnpPerChr))
       lociLoc = lapply(1:self$nChr,function(x){
         sort(sample(potSnp[[x]],nSnpPerChr[x]))
       })
@@ -539,34 +478,6 @@ SimParam = R6Class(
 
     ### Traits (public) ----
 
-    #' @description
-    #' Randomly assigns eligible QTLs for one or more additive traits.
-    #' If simulating more than one trait, all traits will be pleiotropic
-    #' with correlated additive genotypic effects.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome. Can be a single value or nChr values.
-    #' @param mean a vector of requested founder means (mean genetic values) for one or more traits
-    #' @param var a vector of desired genetic variances in the founder
-    #'   population for one or more traits
-    #' @param corA a matrix of correlations between additive genotypic effects
-    #' @param gamma should a gamma distribution be used instead of normal
-    #' @param shape the shape parameter for the gamma distribution
-    #'   (the rate/scale parameter of the gamma distribution is accounted
-    #'   for via the desired level of genetic variance, the var argument)
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait(s)
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitA(10)
     addTraitA = function(nQtlPerChr,mean=0,var=1,corA=NULL,
                          gamma=FALSE,shape=1,force=FALSE,name=NULL,
                          nThreads=NULL){
@@ -588,8 +499,10 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }
-      stopifnot(length(mean)==length(var),
-                length(mean)==length(name))
+      stopifnot("mean and var must have the same length"=
+                  length(mean)==length(var),
+                "name must have one value per trait"=
+                  length(mean)==length(name))
       checkCorMat(corA, nTraits)
       qtlLoci = private$.pickLoci(nQtlPerChr)
       addEff = sampAddEff(qtlLoci=qtlLoci,nTraits=nTraits,
@@ -609,41 +522,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Randomly assigns eligible QTLs for one or more traits with dominance.
-    #' If simulating more than one trait, all traits will be pleiotropic
-    #' with correlated effects.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome. Can be a single value or nChr values.
-    #' @param mean a vector of requested founder means (mean genetic values) for one or more traits
-    #' @param var a vector of desired genetic variances in the founder
-    #'   population for one or more traits
-    #' @param meanDD mean dominance degree
-    #' @param varDD variance of dominance degree
-    #' @param corA a matrix of correlations between additive genotypic effects
-    #' @param corDD a matrix of correlations between dominance degrees
-    #' @param useVarA if \code{TRUE}, scale genotypic effects to achieve
-    #'   the requested additive genetic variance (variance of breeding values)
-    #'   in the founder population.
-    #    If \code{FALSE}, use total genetic variance (variance of genetic values).
-    #' @param gamma should a gamma distribution be used instead of normal
-    #' @param shape the shape parameter for the gamma distribution
-    #'   (the rate/scale parameter of the gamma distribution is accounted
-    #'   for via the desired level of genetic variance, the var argument)
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait(s)
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitAD(10, meanDD=0.5)
     addTraitAD = function(nQtlPerChr,mean=0,var=1,meanDD=0,
                           varDD=0,corA=NULL,corDD=NULL,useVarA=TRUE,
                           gamma=FALSE,shape=1,force=FALSE,name=NULL,
@@ -669,8 +547,10 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }
-      stopifnot(length(mean)==length(var),
-                length(mean)==length(name))
+      stopifnot("mean and var must have the same length"=
+                  length(mean)==length(var),
+                "name must have one value per trait"=
+                  length(mean)==length(name))
       checkCorMat(corA, nTraits)
       checkCorMat(corDD, nTraits)
       qtlLoci = private$.pickLoci(nQtlPerChr)
@@ -703,70 +583,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' An alternative method for adding a trait with additive and dominance genotypic effects
-    #' to an AlphaSimR simulation. The function attempts to create a trait matching
-    #' user defined values for number of QTL, inbreeding depression, additive genetic
-    #' variance and dominance genetic variance.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome.
-    #' Can be a single value or nChr values.
-    #' @param mean requested founder mean (mean genetic value) of the trait
-    #' @param varA desired additive variance
-    #' @param varD desired dominance variance
-    #' @param inbrDepr desired inbreeding depression, see details
-    #' @param limMeanDD limits for meanDD, see details
-    #' @param limVarDD limits for varDD, see details
-    #' @param silent should summary details be printed to the console
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @details
-    #' This function will always add a trait to 'SimParam', unless an error occurs
-    #' with picking QTLs. The resulting trait will always have the requested founder mean and
-    #' additive genetic variance. However, it may not have the desired values for
-    #' inbreeding depression and dominance variance. Thus, it is strongly recommended
-    #' to check the output printed to the console to determine how close the trait's
-    #' parameters came to these desired values.
-    #'
-    #' The mean and additive genetic variance will always be achieved exactly. The
-    #' function attempts to achieve the desired dominance variance and inbreeding
-    #' depression while staying within the user supplied constraints for the
-    #' acceptable range of dominance degree mean and variance. If the desired values
-    #' are not being achieved, the acceptable range needs to be increased and/or the
-    #' number of QTL may need to be increased. There are no limits to setting the
-    #' range for dominance degree mean and variance, but care should be taken
-    #' with regard to the biological feasibility of the limits that are supplied.
-    #' The default limits were somewhat arbitrarily set, so I make no claim as to
-    #' how reasonable these limits are for routine use.
-    #'
-    #' Inbreeding depression in this function is defined as the difference in mean
-    #' genetic value between a population with the same allele frequency as the
-    #' reference population (population used to initialize SimParam) in
-    #' Hardy-Weinberg equilibrium compared to a population with the same allele
-    #' frequency that is fully inbred. This is equivalent to the amount the mean of
-    #' a population increases when going from an inbreeding coefficient of 1 (fully
-    #' inbred) to a population with an inbreeding coefficient of 0 (Hardy-Weinberg
-    #' equilibrium). Note that the sign of the value should (usually) be positive.
-    #' This corresponds to a detrimental effect of inbreeding when higher values of
-    #' the trait are considered biologically beneficial.
-    #'
-    #' Summary information on this trait is printed to the console when silent=FALSE.
-    #' The summary information reports the inbreeding depression and dominance
-    #' variance for the population as well as the dominance degree mean and variance
-    #' applied to the trait.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$altAddTraitAD(nQtlPerChr=10, mean=0, varA=1, varD=0.05, inbrDepr=0.2)
     altAddTraitAD = function(nQtlPerChr,mean=0,varA=1,varD=0,inbrDepr=0,
                              limMeanDD=c(0,1.5),limVarDD=c(0,0.5),
                              silent=FALSE,force=FALSE,name=NULL,
@@ -830,37 +646,6 @@ SimParam = R6Class(
     },
 
 
-    #' @description
-    #' Randomly assigns eligible QTLs for one or more additive GxE traits.
-    #' If simulating more than one trait, all traits will be pleiotropic
-    #' with correlated effects.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome. Can be a single value or nChr values.
-    #' @param mean a vector of requested founder means (mean genetic values) for one or more traits
-    #' @param var a vector of desired genetic variances in the founder
-    #'   population for one or more traits
-    #' @param varGxE a vector of total genotype-by-environment variances for the traits
-    #' @param varEnv a vector of environmental variances for one or more traits
-    #' @param corA a matrix of correlations between additive genotypic effects
-    #' @param corGxE a matrix of correlations between genotype-by-environment genotypic effects
-    #' @param gamma should a gamma distribution be used instead of normal
-    #' @param shape the shape parameter for the gamma distribution
-    #'   (the rate/scale parameter of the gamma distribution is accounted
-    #'   for via the desired level of genetic variance, the var argument)
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait(s)
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitAG(10, varGxE=2)
     addTraitAG = function(nQtlPerChr,mean=0,var=1,varGxE=1e-6,varEnv=0,
                           corA=NULL,corGxE=NULL,gamma=FALSE,shape=1,
                           force=FALSE,name=NULL,nThreads=NULL){
@@ -884,10 +669,14 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }
-      stopifnot(length(mean)==length(var),
-                length(mean)==length(varGxE),
-                length(mean)==length(varEnv),
-                length(mean)==length(name))
+      stopifnot("mean and var must have the same length"=
+                  length(mean)==length(var),
+                "varGxE must have one value per trait"=
+                  length(mean)==length(varGxE),
+                "varEnv must have one value per trait"=
+                  length(mean)==length(varEnv),
+                "name must have one value per trait"=
+                  length(mean)==length(name))
       checkCorMat(corA, nTraits)
       checkCorMat(corGxE, nTraits)
       qtlLoci = private$.pickLoci(nQtlPerChr)
@@ -933,43 +722,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Randomly assigns eligible QTLs for a trait with dominance and GxE.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome. Can be a single
-    #' value or nChr values.
-    #' @param mean a vector of requested founder means (mean genetic values) for one or more traits
-    #' @param var a vector of desired genetic variances in the founder
-    #'   population for one or more traits
-    #' @param varGxE a vector of total genotype-by-environment variances for the traits
-    #' @param varEnv a vector of environmental variances for one or more traits
-    #' @param meanDD mean dominance degree
-    #' @param varDD variance of dominance degree
-    #' @param corA a matrix of correlations between additive genotypic effects
-    #' @param corDD a matrix of correlations between dominance degrees
-    #' @param corGxE a matrix of correlations between genotype-by-environment genotypic effects
-    #' @param useVarA if \code{TRUE}, scale genotypic effects to achieve
-    #'   the requested additive genetic variance (variance of breeding values)
-    #'   in the founder population.
-    #'   If \code{FALSE}, use total genetic variance (variance of genetic values).
-    #' @param gamma should a gamma distribution be used instead of normal
-    #' @param shape the shape parameter for the gamma distribution
-    #'   (the rate/scale parameter of the gamma distribution is accounted
-    #'   for via the desired level of genetic variance, the var argument)
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait(s)
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitADG(10, meanDD=0.5, varGxE=2)
     addTraitADG = function(nQtlPerChr,mean=0,var=1,varEnv=0,
                            varGxE=1e-6,meanDD=0,varDD=0,corA=NULL,
                            corDD=NULL,corGxE=NULL,useVarA=TRUE,gamma=FALSE,
@@ -997,10 +749,14 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }
-      stopifnot(length(mean)==length(var),
-                length(varGxE)==nTraits,
-                length(varEnv)==nTraits,
-                length(mean)==length(name))
+      stopifnot("mean and var must have the same length"=
+                  length(mean)==length(var),
+                "varGxE must have one value per trait"=
+                  length(varGxE)==nTraits,
+                "varEnv must have one value per trait"=
+                  length(varEnv)==nTraits,
+                "name must have one value per trait"=
+                  length(mean)==length(name))
       checkCorMat(corA, nTraits)
       checkCorMat(corDD, nTraits)
       checkCorMat(corGxE, nTraits)
@@ -1059,44 +815,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Randomly assigns eligible QTLs for one or more additive and epistasis
-    #' traits. If simulating more than one trait, all traits will be pleiotropic
-    #' with correlated additive genotypic effects.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome. Can be a single value or nChr values.
-    #' @param mean a vector of requested founder means (mean genetic values) for one or more traits
-    #' @param var a vector of desired genetic variances in the founder
-    #'   population for one or more traits
-    #' @param relAA ratio of additive-by-additive epistatic genetic variance
-    #'   to additive genetic variance used to sample epistatic genotypic effects,
-    #'   assuming a diploid population in Hardy-Weinberg and linkage equilibrium
-    #'   with allele frequencies of 0.5.
-    #'   The realized variance ratio in the founder population can differ.
-    #' @param corA a matrix of correlations between additive genotypic effects
-    #' @param corAA a matrix of correlations between additive-by-additive epistatic genotypic effects
-    #' @param useVarA if \code{TRUE}, scale genotypic effects to achieve
-    #'   the requested additive genetic variance (variance of breeding values)
-    #'   in the founder population.
-    #'   If \code{FALSE}, use total genetic variance (variance of genetic values).
-    #' @param gamma should a gamma distribution be used instead of normal
-    #' @param shape the shape parameter for the gamma distribution
-    #'   (the rate/scale parameter of the gamma distribution is accounted
-    #'   for via the desired level of genetic variance, the var argument)
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait(s)
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitAE(10, relAA=0.1)
     addTraitAE = function(nQtlPerChr,mean=0,var=1,relAA=0,corA=NULL,
                           corAA=NULL,useVarA=TRUE,gamma=FALSE,shape=1,force=FALSE,
                           name=NULL,nThreads=NULL){
@@ -1121,10 +839,14 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }
-      stopifnot(length(mean)==length(var),
-                length(relAA)==length(mean),
-                (sum(nQtlPerChr)%%2L)==0L,
-                length(mean)==length(name))
+      stopifnot("mean and var must have the same length"=
+                  length(mean)==length(var),
+                "relAA must have one value per trait"=
+                  length(relAA)==length(mean),
+                "the total number of QTL must be even, because epistatic QTL are paired"=
+                  (sum(nQtlPerChr)%%2L)==0L,
+                "name must have one value per trait"=
+                  length(mean)==length(name))
       checkCorMat(corA, nTraits)
       checkCorMat(corAA, nTraits)
       qtlLoci = private$.pickLoci(nQtlPerChr)
@@ -1159,47 +881,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Randomly assigns eligible QTLs for one or more traits with dominance and
-    #' epistasis. If simulating more than one trait, all traits will be pleiotropic
-    #' with correlated effects.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome. Can be a single value or nChr values.
-    #' @param mean a vector of requested founder means (mean genetic values) for one or more traits
-    #' @param var a vector of desired genetic variances in the founder
-    #'   population for one or more traits
-    #' @param meanDD mean dominance degree
-    #' @param varDD variance of dominance degree
-    #' @param relAA ratio of additive-by-additive epistatic genetic variance
-    #'   to additive genetic variance used to sample epistatic genotypic effects,
-    #'   assuming a diploid population in Hardy-Weinberg and linkage equilibrium
-    #'   with allele frequencies of 0.5.
-    #'   The realized variance ratio in the founder population can differ.
-    #' @param corA a matrix of correlations between additive genotypic effects
-    #' @param corDD a matrix of correlations between dominance degrees
-    #' @param corAA a matrix of correlations between additive-by-additive epistatic genotypic effects
-    #' @param useVarA if \code{TRUE}, scale genotypic effects to achieve
-    #'   the requested additive genetic variance (variance of breeding values)
-    #'   in the founder population.
-    #'   If \code{FALSE}, use total genetic variance (variance of genetic values).
-    #' @param gamma should a gamma distribution be used instead of normal
-    #' @param shape the shape parameter for the gamma distribution
-    #'   (the rate/scale parameter of the gamma distribution is accounted
-    #'   for via the desired level of genetic variance, the var argument)
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait(s)
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitADE(10)
     addTraitADE = function(nQtlPerChr,mean=0,var=1,meanDD=0,
                            varDD=0,relAA=0,corA=NULL,corDD=NULL,corAA=NULL,
                            useVarA=TRUE,gamma=FALSE,shape=1,force=FALSE,
@@ -1228,10 +909,14 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }
-      stopifnot(length(mean)==length(var),
-                length(relAA)==length(mean),
-                (sum(nQtlPerChr)%%2L)==0L,
-                length(mean)==length(name))
+      stopifnot("mean and var must have the same length"=
+                  length(mean)==length(var),
+                "relAA must have one value per trait"=
+                  length(relAA)==length(mean),
+                "the total number of QTL must be even, because epistatic QTL are paired"=
+                  (sum(nQtlPerChr)%%2L)==0L,
+                "name must have one value per trait"=
+                  length(mean)==length(name))
       checkCorMat(corA, nTraits)
       checkCorMat(corDD, nTraits)
       checkCorMat(corAA, nTraits)
@@ -1271,47 +956,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Randomly assigns eligible QTLs for one or more additive and epistasis
-    #' GxE traits. If simulating more than one trait, all traits will be pleiotropic
-    #' with correlated effects.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome. Can be a single value or nChr values.
-    #' @param mean a vector of requested founder means (mean genetic values) for one or more traits
-    #' @param var a vector of desired genetic variances in the founder
-    #'   population for one or more traits
-    #' @param relAA ratio of additive-by-additive epistatic genetic variance
-    #'   to additive genetic variance used to sample epistatic genotypic effects,
-    #'   assuming a diploid population in Hardy-Weinberg and linkage equilibrium
-    #'   with allele frequencies of 0.5.
-    #'   The realized variance ratio in the founder population can differ.
-    #' @param varGxE a vector of total genotype-by-environment variances for the traits
-    #' @param varEnv a vector of environmental variances for one or more traits
-    #' @param corA a matrix of correlations between additive genotypic effects
-    #' @param corAA a matrix of correlations between additive-by-additive epistatic genotypic effects
-    #' @param corGxE a matrix of correlations between genotype-by-environment genotypic effects
-    #' @param useVarA if \code{TRUE}, scale genotypic effects to achieve
-    #'   the requested additive genetic variance (variance of breeding values)
-    #'   in the founder population.
-    #'   If \code{FALSE}, use total genetic variance (variance of genetic values).
-    #' @param gamma should a gamma distribution be used instead of normal
-    #' @param shape the shape parameter for the gamma distribution
-    #'   (the rate/scale parameter of the gamma distribution is accounted
-    #'   for via the desired level of genetic variance, the var argument)
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait(s)
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitAEG(10, varGxE=2)
     addTraitAEG = function(nQtlPerChr,mean=0,var=1,relAA=0,varGxE=1e-6,varEnv=0,
                            corA=NULL,corAA=NULL,corGxE=NULL,useVarA=TRUE,gamma=FALSE,
                            shape=1,force=FALSE,name=NULL,nThreads=NULL){
@@ -1338,12 +982,18 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }
-      stopifnot(length(mean)==length(var),
-                length(relAA)==length(mean),
-                length(mean)==length(varGxE),
-                length(mean)==length(varEnv),
-                (sum(nQtlPerChr)%%2L)==0L,
-                length(mean)==length(name))
+      stopifnot("mean and var must have the same length"=
+                  length(mean)==length(var),
+                "relAA must have one value per trait"=
+                  length(relAA)==length(mean),
+                "varGxE must have one value per trait"=
+                  length(mean)==length(varGxE),
+                "varEnv must have one value per trait"=
+                  length(mean)==length(varEnv),
+                "the total number of QTL must be even, because epistatic QTL are paired"=
+                  (sum(nQtlPerChr)%%2L)==0L,
+                "name must have one value per trait"=
+                  length(mean)==length(name))
       checkCorMat(corA, nTraits)
       checkCorMat(corAA, nTraits)
       checkCorMat(corGxE, nTraits)
@@ -1404,50 +1054,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Randomly assigns eligible QTLs for a trait with dominance,
-    #' epistasis and GxE.
-    #'
-    #' @param nQtlPerChr number of QTLs per chromosome. Can be a single
-    #' value or nChr values.
-    #' @param mean a vector of requested founder means (mean genetic values) for one or more traits
-    #' @param var a vector of desired genetic variances in the founder
-    #'   population for one or more traits
-    #' @param varGxE a vector of total genotype-by-environment variances for the traits
-    #' @param varEnv a vector of environmental variances for one or more traits
-    #' @param meanDD mean dominance degree
-    #' @param varDD variance of dominance degree
-    #' @param relAA ratio of additive-by-additive epistatic genetic variance
-    #'   to additive genetic variance used to sample epistatic genotypic effects,
-    #'   assuming a diploid population in Hardy-Weinberg and linkage equilibrium
-    #'   with allele frequencies of 0.5.
-    #'   The realized variance ratio in the founder population can differ.
-    #' @param corA a matrix of correlations between additive genotypic effects
-    #' @param corDD a matrix of correlations between dominance degrees
-    #' @param corAA a matrix of correlations between additive-by-additive epistatic genotypic effects
-    #' @param corGxE a matrix of correlations between genotype-by-environment genotypic effects
-    #' @param useVarA if \code{TRUE}, scale genotypic effects to achieve
-    #'   the requested additive genetic variance (variance of breeding values)
-    #'   in the founder population.
-    #'   If \code{FALSE}, use total genetic variance (variance of genetic values).
-    #' @param gamma should a gamma distribution be used instead of normal
-    #' @param shape the shape parameter for the gamma distribution
-    #'   (the rate/scale parameter of the gamma distribution is accounted
-    #'   for via the desired level of genetic variance, the var argument)
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing.
-    #' @param name optional name for trait(s)
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitADEG(10, meanDD=0.5, varGxE=2)
     addTraitADEG = function(nQtlPerChr,mean=0,var=1,varEnv=0,
                             varGxE=1e-6,meanDD=0,varDD=0,relAA=0,corA=NULL,
                             corDD=NULL,corAA=NULL,corGxE=NULL,useVarA=TRUE,
@@ -1479,12 +1085,18 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }
-      stopifnot(length(mean)==length(var),
-                length(varGxE)==nTraits,
-                length(varEnv)==nTraits,
-                length(relAA)==length(mean),
-                (sum(nQtlPerChr)%%2L)==0L,
-                length(mean)==length(name))
+      stopifnot("mean and var must have the same length"=
+                  length(mean)==length(var),
+                "varGxE must have one value per trait"=
+                  length(varGxE)==nTraits,
+                "varEnv must have one value per trait"=
+                  length(varEnv)==nTraits,
+                "relAA must have one value per trait"=
+                  length(relAA)==length(mean),
+                "the total number of QTL must be even, because epistatic QTL are paired"=
+                  (sum(nQtlPerChr)%%2L)==0L,
+                "name must have one value per trait"=
+                  length(mean)==length(name))
       checkCorMat(corA, nTraits)
       checkCorMat(corDD, nTraits)
       checkCorMat(corAA, nTraits)
@@ -1550,18 +1162,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Manually add a new trait to the simulation. Trait must
-    #' be formatted as a \code{\link{LociMap-class}}. If the
-    #' trait is not already formatted, consider using importTrait.
-    #'
-    #' @param lociMap a new object descended from
-    #' \code{\link{LociMap-class}}
-    #' @param varE default error variance for phenotype, optional
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
     manAddTrait = function(lociMap,varE=NA_real_,force=FALSE,nThreads=NULL){
       if(!force){
         private$.isRunning()
@@ -1571,7 +1171,8 @@ SimParam = R6Class(
       }else{
         nThreads = as.integer(nThreads)
       }
-      stopifnot(is(lociMap,"LociMap"))
+      stopifnot("lociMap must be a LociMap, such as a TraitA object"=
+                  is(lociMap,"LociMap"))
       tmp = calcGenParam(lociMap, self$founderPop, nThreads)
       varA = popVar(tmp$bv)[1]
       varG = popVar(tmp$gv)[1]
@@ -1579,29 +1180,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Manually add a new trait(s) to the simulation. Unlike the
-    #' manAddTrait function, this function does not require
-    #' formatting the trait as a \code{\link{LociMap-class}}.
-    #' The formatting is performed automatically for the user,
-    #' with more user friendly data.frames or matrices taken as
-    #' inputs. This function only works for A and AD trait types.
-    #'
-    #' @param markerNames a vector of names for the QTL
-    #' @param addEff a matrix of additive genotypic effects (nLoci x nTraits).
-    #' Alternatively, a vector of length nLoci can be supplied for
-    #' a single trait.
-    #' @param domEff optional dominance genotypic effects for each locus
-    #' @param intercept optional trait intercepts in the genotypic parameterization
-    #' @param name optional name(s) for the trait(s)
-    #' @param varE default error variance for phenotype, optional
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @details See \code{vignette("traits", package = "AlphaSimR")} for the
-    #' implemented trait model and genotypic effects.
     importTrait = function(markerNames,
                            addEff,
                            domEff=NULL,
@@ -1609,7 +1187,9 @@ SimParam = R6Class(
                            name=NULL,
                            varE=NULL,
                            force=FALSE,
-                           nThreads=NULL){
+                           nThreads=NULL,
+                           epiPairs=NULL,
+                           epiEff=NULL){
       if(!force){
         private$.isRunning()
       }
@@ -1619,17 +1199,61 @@ SimParam = R6Class(
         nThreads = as.integer(nThreads)
       }
 
+      # Duplicated names would be silently dropped by the match against
+      # the genetic map below, leaving their effects unused. Factors are
+      # converted so that names, not level codes, are matched to pairs.
+      markerNames = as.character(markerNames)
+      if(anyDuplicated(markerNames)){
+        stop("markerNames must be unique",call.=FALSE)
+      }
+
       # Check addEff and domEff inputs
       addEff = as.matrix(addEff)
-      stopifnot(length(markerNames)==nrow(addEff))
+      stopifnot("addEff must have one row per marker in markerNames"=
+                  length(markerNames)==nrow(addEff))
       nTraits = ncol(addEff)
       if(is.null(domEff)){
         useDom = FALSE
       }else{
         useDom = TRUE
         domEff = as.matrix(domEff)
-        stopifnot(nrow(addEff)==nrow(domEff),
-                  ncol(addEff)==ncol(domEff))
+        stopifnot("domEff must have the same number of rows as addEff"=
+                    nrow(addEff)==nrow(domEff),
+                  "domEff must have the same number of traits as addEff"=
+                    ncol(addEff)==ncol(domEff))
+      }
+
+      # Check epiPairs and epiEff inputs
+      if(is.null(epiPairs)!=is.null(epiEff)){
+        stop("epiPairs and epiEff must be supplied together",call.=FALSE)
+      }
+      useEpi = !is.null(epiPairs)
+      if(useEpi){
+        if(is.data.frame(epiPairs)){
+          epiPairs = as.matrix(epiPairs)
+        }
+        if(!is.matrix(epiPairs) || ncol(epiPairs)!=2L ||
+           !is.character(epiPairs)){
+          stop("epiPairs must be a two-column matrix or data.frame of marker names",
+               call.=FALSE)
+        }
+        pairedNames = as.vector(epiPairs)
+        if(anyNA(pairedNames) || !all(pairedNames%in%markerNames)){
+          stop("every marker in epiPairs must be in markerNames",call.=FALSE)
+        }
+        # The epistatic model requires each locus to be in exactly one
+        # pair. Since markerNames is unique and contains every paired name,
+        # equal lengths and no repeats make the pairing a partition.
+        if(anyDuplicated(pairedNames) ||
+           length(pairedNames)!=length(markerNames)){
+          stop("each marker in markerNames must appear in exactly one pair of epiPairs",
+               call.=FALSE)
+        }
+        epiEff = as.matrix(epiEff)
+        if(nrow(epiEff)!=nrow(epiPairs) || ncol(epiEff)!=nTraits){
+          stop("epiEff must have one row for each pair in epiPairs and one column for each trait",
+               call.=FALSE)
+        }
       }
 
       # Prepare the intercept
@@ -1637,13 +1261,15 @@ SimParam = R6Class(
         intercept = rep(0, nTraits)
       }else{
         intercept = as.numeric(intercept)
-        stopifnot(length(intercept)==nTraits)
+        stopifnot("intercept must have one value per trait"=
+                    length(intercept)==nTraits)
       }
 
       # Prepare varE
       if(!is.null(varE)){
         varE = as.numeric(varE)
-        stopifnot(length(varE)==nTraits)
+        stopifnot("varE must have one value per trait"=
+                    length(varE)==nTraits)
       }else{
         varE = rep(NA_real_, nTraits)
       }
@@ -1652,16 +1278,22 @@ SimParam = R6Class(
       if(is.null(name)){
         name = paste0("Trait",1:nTraits+self$nTraits)
       }else{
-        stopifnot(length(name)==nTraits)
+        stopifnot("name must have one value per trait"=
+                    length(name)==nTraits)
       }
 
       # Extract genetic map and check if marker names are on the map
       genMapMarkerNames = unlist(lapply(private$.femaleMap, names))
-      stopifnot(all(markerNames%in%genMapMarkerNames))
+      missing = setdiff(markerNames, genMapMarkerNames)
+      if(length(missing)>0L){
+        stop("markerNames not found on the genetic map: ",
+             paste(head(missing, 5L), collapse=", "),
+             if(length(missing)>5L) paste0(" and ", length(missing)-5L, " more"))
+      }
 
       # Create trait variables
       lociPerChr = integer(self$nChr)
-      lociLoc = vector("list", self$nChr)
+      lociLoc = lociNames = vector("list", self$nChr)
       addEffList = domEffList = vector("list", nTraits)
       for(i in seq_len(nTraits)){
         addEffList[[i]] = domEffList[[i]] = vector("list", self$nChr)
@@ -1673,6 +1305,7 @@ SimParam = R6Class(
         # Initialize variables
         addEffList[[1]][[i]] = domEffList[[1]][[i]] = numeric()
         lociLoc[[i]] = integer()
+        lociNames[[i]] = character()
 
         # Find matches if they exist
         take = match(names(private$.femaleMap[[i]]), markerNames)
@@ -1680,6 +1313,7 @@ SimParam = R6Class(
 
         if(lociPerChr[i]>0L){
           lociLoc[[i]] = which(!is.na(take))
+          lociNames[[i]] = markerNames[na.omit(take)]
           addEffList[[1]][[i]] = addEff[na.omit(take),1]
           if(useDom){
             domEffList[[1]][[i]] = domEff[na.omit(take),1]
@@ -1703,10 +1337,42 @@ SimParam = R6Class(
       lociLoc = unlist(lociLoc)
       nLoci = sum(lociPerChr)
 
+      # Pair members index the trait's loci, which are now in map order
+      # rather than the order of markerNames, so match them by name.
+      if(useEpi){
+        lociNames = unlist(lociNames)
+        epiLoci = cbind(match(epiPairs[,1], lociNames),
+                        match(epiPairs[,2], lociNames))
+      }
+
       # Create Trait(s)
       for(i in seq_len(nTraits)){
         addEff = unlist(addEffList[[i]])
-        if(useDom){
+        if(useEpi){
+          E = cbind(epiLoci, unname(epiEff[,i]))
+          dimnames(E) = NULL
+        }
+        if(useDom && useEpi){
+          domEff = unlist(domEffList[[i]])
+          trait = new("TraitADE",
+                      addEff=addEff,
+                      domEff=domEff,
+                      epiEff=E,
+                      intercept=intercept[i],
+                      nLoci=nLoci,
+                      lociPerChr=lociPerChr,
+                      lociLoc=lociLoc,
+                      name=name[i])
+        }else if(useEpi){
+          trait = new("TraitAE",
+                      addEff=addEff,
+                      epiEff=E,
+                      intercept=intercept[i],
+                      nLoci=nLoci,
+                      lociPerChr=lociPerChr,
+                      lociLoc=lociLoc,
+                      name=name[i])
+        }else if(useDom){
           domEff = unlist(domEffList[[i]])
           trait = new("TraitAD",
                       addEff=addEff,
@@ -1734,17 +1400,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Switch a trait in the simulation.
-    #'
-    #' @param traitPos an integer indicating which trait to switch
-    #' @param lociMap a new object descended from
-    #' \code{\link{LociMap-class}}
-    #' @param varE default error variance for phenotype, optional
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
     switchTrait = function(traitPos,lociMap,varE=NA_real_,force=FALSE,
                            nThreads=NULL){
       if(!force){
@@ -1755,9 +1410,13 @@ SimParam = R6Class(
       }else{
         nThreads = as.integer(nThreads)
       }
-      stopifnot(is(lociMap,"LociMap"),
-                traitPos<=self$nTraits,
-                traitPos>0)
+      traitPos = convertTraitsToIndex(traitPos, self)
+      stopifnot("lociMap must be a LociMap, such as a TraitA object"=
+                  is(lociMap,"LociMap"),
+                "traitPos must be a single trait"=
+                  length(traitPos)==1L,
+                "traitPos must be between 1 and nTraits"=
+                  traitPos<=self$nTraits && traitPos>0)
       tmp = calcGenParam(lociMap, self$founderPop, nThreads)
       private$.traits[[traitPos]] = lociMap
       private$.varA[traitPos] = popVar(tmp$bv)[1]
@@ -1774,17 +1433,14 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Remove a trait from the simulation
-    #'
-    #' @param traits an integer vector indicating which traits to remove
-    #' @param force should the check for a running simulation be
-    #' ignored. Only set to TRUE if you know what you are doing
     removeTrait = function(traits,force=FALSE){
       if(!force){
         private$.isRunning()
       }
-      stopifnot(max(traits)<=self$nTraits, min(traits)>0)
+      traits = convertTraitsToIndex(traits, self)
+      stopifnot("traits must name at least one trait"=length(traits)>0L,
+                "traits must be between 1 and nTraits"=
+                  max(traits)<=self$nTraits && min(traits)>0)
       private$.traits = private$.traits[-traits]
       private$.varA = private$.varA[-traits]
       private$.varG = private$.varG[-traits]
@@ -1800,27 +1456,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description Defines default values for error
-    #' variances used in \code{\link{setPheno}}. These defaults
-    #' will be used to automatically generate phenotypes when new
-    #' populations are created. See the details section of \code{\link{setPheno}}
-    #' for more information about each argument and how they
-    #' should be used.
-    #'
-    #' @param h2 a vector of desired narrow-sense heritabilities
-    #' @param H2 a vector of desired broad-sense heritabilities
-    #' @param varE a vector or matrix of error variances
-    #' @param corE an optional matrix of error correlations
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitA(10)
-    #' SP$setVarE(h2=0.5)
     setVarE = function(h2=NULL, H2=NULL, varE=NULL, corE=NULL){
       # Check validity of corE, if supplied
       if(!is.null(corE)){
@@ -1829,9 +1464,12 @@ SimParam = R6Class(
 
       # Set error variances (.varE)
       if(!is.null(h2)){
-        stopifnot(length(h2)==self$nTraits,
-                  all(private$.varG>0),
-                  all(private$.varA>0))
+        stopifnot("h2 must have one value per trait"=
+                    length(h2)==self$nTraits,
+                  "h2 needs every trait to have genetic variance in the founders"=
+                    all(private$.varG>0),
+                  "h2 needs every trait to have additive variance in the founders; use H2 or varE instead"=
+                    all(private$.varA>0))
         varE = numeric(self$nTraits)
         for(i in seq_len(length(h2))){
           tmp = private$.varA[i]/h2[i]-private$.varG[i]
@@ -1842,7 +1480,8 @@ SimParam = R6Class(
         }
         private$.varE = varE
       }else if(!is.null(H2)){
-        stopifnot(length(H2)==self$nTraits)
+        stopifnot("H2 must have one value per trait"=
+                    length(H2)==self$nTraits)
         varE = numeric(self$nTraits)
         for(i in seq_len(length(H2))){
           tmp = private$.varG[i]/H2[i]-private$.varG[i]
@@ -1851,10 +1490,11 @@ SimParam = R6Class(
         private$.varE = varE
       }else if(!is.null(varE)){
         if(is.matrix(varE)){
-          stopifnot(nrow(varE)==self$nTraits,
-                    ncol(varE)==self$nTraits)
+          stopifnot("a varE matrix must have one row and one column per trait"=
+                      nrow(varE)==self$nTraits && ncol(varE)==self$nTraits)
         }else{
-          stopifnot(length(varE)==self$nTraits)
+          stopifnot("varE must have one value per trait"=
+                      length(varE)==self$nTraits)
         }
         private$.varE = varE
       }else{
@@ -1878,28 +1518,11 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description Defines a correlation structure for default
-    #' error variances. You must call \code{setVarE} first to define
-    #' the default error variances.
-    #'
-    #' @param corE a correlation matrix for the error variances
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitA(10, mean=c(0,0), var=c(1,1), corA=diag(2))
-    #' SP$setVarE(varE=c(1,1))
-    #' E = 0.5*diag(2)+0.5 #Positively correlated error
-    #' SP$setCorE(E)
     setCorE = function(corE){
       warning("This function has been deprecated. Use simParam$setVarE instead.")
       checkCorMat(corE, self$nTraits)
-      stopifnot(length(private$.varE)==self$nTraits,
-                !any(is.na(private$.varE)))
+      stopifnot("setCorE needs varE set for every trait first, with setVarE"=
+                  length(private$.varE)==self$nTraits && !any(is.na(private$.varE)))
       if(is.matrix(private$.varE)){
         varE = diag(private$.varE)
       }else{
@@ -1913,46 +1536,6 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description
-    #' Linearly scales all traits to achieve desired
-    #' values of means and variances in the founder population.
-    #'
-    #' @param mean a vector of requested mean genetic values in the founder population
-    #' @param var a vector of requested genetic variances in the founder population
-    #' @param varEnv a vector of new environmental variances
-    #' @param varGxE a vector of new GxE variances
-    #' @param useVarA if \code{TRUE}, scale genotypic effects to achieve
-    #'   the requested additive genetic variance (variance of breeding values)
-    #'   in the founder population.
-    #'   If \code{FALSE}, use total genetic variance (variance of genetic values).
-    #' @param nThreads number of threads to use if OpenMP is available.
-    #' If \code{NULL}, the number is obtained from \code{self$nThreads}.
-    #'
-    #' @note
-    #' By default the founder population is the population used to
-    #' initialize the SimParam object. This population can be changed by
-    #' replacing the population in the founderPop slot. You must run
-    #' \code{\link{resetPop}} on any existing populations to obtain the
-    #' new trait values.
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$addTraitA(10)
-    #'
-    #' #Create population
-    #' pop = newPop(founderPop, simParam=SP)
-    #' meanG(pop)
-    #'
-    #' #Change mean to 1
-    #' SP$rescaleTraits(mean=1)
-    #' #Run resetPop for change to take effect
-    #' pop = resetPop(pop, simParam=SP)
-    #' meanG(pop)
     rescaleTraits = function(mean=0,var=1,varEnv=0,
                              varGxE=1e-6,useVarA=TRUE,nThreads=NULL){
       if(is.null(nThreads)){
@@ -1960,10 +1543,14 @@ SimParam = R6Class(
       }else{
         nThreads = as.integer(nThreads)
       }
-      stopifnot(length(mean)==self$nTraits,
-                length(var)==self$nTraits,
-                length(varEnv)==self$nTraits,
-                length(varGxE)==self$nTraits)
+      stopifnot("mean must have one value per trait"=
+                  length(mean)==self$nTraits,
+                "var must have one value per trait"=
+                  length(var)==self$nTraits,
+                "varEnv must have one value per trait"=
+                  length(varEnv)==self$nTraits,
+                "varGxE must have one value per trait"=
+                  length(varGxE)==self$nTraits)
       for(i in seq_len(self$nTraits)){
         trait = private$.traits[[i]]
         trait@intercept = 0
@@ -2037,28 +1624,13 @@ SimParam = R6Class(
     #' autopolyploid. (default is 0)
     quadProb = "numeric",
 
-    #' @description Set the relative recombination rates between males
-    #' and females. This allows for sex-specific recombination rates,
-    #' under the assumption of equivalent recombination landscapes.
-    #'
-    #' @param femaleRatio relative ratio of recombination in females compared to
-    #' males. A value of 2 indicates twice as much recombination in females. The
-    #' value must be greater than 0. (default is 1)
-    #'
-    #' @examples
-    #' #Create founder haplotypes
-    #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
-    #'
-    #' #Set simulation parameters
-    #' SP = SimParam$new(founderPop)
-    #' \dontshow{SP$nThreads = 1L}
-    #' SP$setRecombRatio(2) #Twice as much recombination in females
     setRecombRatio = function(femaleRatio){
-      stopifnot(femaleRatio>0)
+      stopifnot("femaleRatio must be greater than 0"=femaleRatio>0)
       # Both must be read before .sepMap is set, because the accessors
       # switch to averaging the sex-specific values once it is TRUE
       genMap = self$genMap
       centromere = self$centromere
+      genLen = self$genLen
       private$.sepMap = TRUE
       feSc = 2/(1/femaleRatio+1)
       maSc = 2/(femaleRatio+1)
@@ -2072,122 +1644,114 @@ SimParam = R6Class(
                                   maSc*x
                                 })
       private$.maleCentromere = maSc*centromere
+      private$.femaleGenLen = feSc*genLen
+      private$.maleGenLen = maSc*genLen
       invisible(self)
     },
 
-    #' @description
-    #' Replaces existing genetic map.
-    #'
-    #' @param genMap a list of length nChr containing
-    #' numeric vectors for the position of each segregating
-    #' site on a chromosome.
-    #' @param centromere a numeric vector of centromere
-    #' positions. If NULL, the centromeres are assumed to
-    #' be metacentric.
-    switchGenMap = function(genMap, centromere=NULL){
+    switchGenMap = function(genMap, centromere=NULL, genLen=NULL){
       if(is.data.frame(genMap)){
         genMap = importGenMap(genMap)
       }else{
-        genMap = lapply(genMap, function(x) x-x[1]) # Set position 1 to 0
+        .checkGenMap(genMap)
       }
 
+      genLen = .checkGenLen(genLen, genMap)
       if(is.null(centromere)){
-        centromere=sapply(genMap,max)/2
+        centromere=genLen/2
       }
-      stopifnot(length(genMap)==self$nChr,
-                centromere<=sapply(genMap,max))
+      stopifnot("genMap must have one element per chromosome"=
+                  length(genMap)==self$nChr,
+                "centromere must not be negative"=
+                  all(centromere>=0),
+                "centromere must not be past the end of its chromosome"=
+                  all(centromere<=genLen))
 
       tmp = do.call("c",lapply(genMap,length))
-      stopifnot(all(tmp==private$.segSites))
+      stopifnot("genMap must have the same number of loci on each chromosome as the founder population"=
+                  all(tmp==private$.segSites))
 
       private$.sepMap = FALSE
       private$.femaleMap = genMap
       private$.maleMap = NULL
       private$.femaleCentromere = centromere
       private$.maleCentromere = NULL
+      private$.femaleGenLen = genLen
+      private$.maleGenLen = NULL
       invisible(self)
     },
 
-    #' @description
-    #' Replaces existing female genetic map.
-    #'
-    #' @param genMap a list of length nChr containing
-    #' numeric vectors for the position of each segregating
-    #' site on a chromosome.
-    #' @param centromere a numeric vector of centromere
-    #' positions. If NULL, the centromeres are assumed to
-    #' be metacentric.
-    switchFemaleMap = function(genMap, centromere=NULL){
+    switchFemaleMap = function(genMap, centromere=NULL, genLen=NULL){
       if(is.data.frame(genMap)){
         genMap = importGenMap(genMap)
       }else{
-        genMap = lapply(genMap, function(x) x-x[1]) # Set position 1 to 0
+        .checkGenMap(genMap)
       }
 
+      genLen = .checkGenLen(genLen, genMap)
       if(is.null(centromere)){
-        centromere=sapply(genMap,max)/2
+        centromere=genLen/2
       }
-      stopifnot(length(genMap)==self$nChr,
-                centromere<=sapply(genMap,max))
+      stopifnot("genMap must have one element per chromosome"=
+                  length(genMap)==self$nChr,
+                "centromere must not be negative"=
+                  all(centromere>=0),
+                "centromere must not be past the end of its chromosome"=
+                  all(centromere<=genLen))
 
       tmp = do.call("c",lapply(genMap,length))
-      stopifnot(all(tmp==private$.segSites))
+      stopifnot("genMap must have the same number of loci on each chromosome as the founder population"=
+                  all(tmp==private$.segSites))
 
       if(private$.sepMap){
         private$.femaleMap = genMap
         private$.femaleCentromere = centromere
+        private$.femaleGenLen = genLen
       }else{
         private$.sepMap = TRUE
         private$.maleMap = private$.femaleMap
         private$.femaleMap = genMap
         private$.maleCentromere = private$.femaleCentromere
         private$.femaleCentromere = centromere
+        private$.maleGenLen = private$.femaleGenLen
+        private$.femaleGenLen = genLen
       }
       invisible(self)
     },
 
-    #' @description
-    #' Replaces existing male genetic map.
-    #'
-    #' @param genMap a list of length nChr containing
-    #' numeric vectors for the position of each segregating
-    #' site on a chromosome.
-    #' @param centromere a numeric vector of centromere
-    #' positions. If NULL, the centromeres are assumed to
-    #' be metacentric.
-    switchMaleMap = function(genMap, centromere=NULL){
+    switchMaleMap = function(genMap, centromere=NULL, genLen=NULL){
       if(is.data.frame(genMap)){
         genMap = importGenMap(genMap)
       }else{
-        genMap = lapply(genMap, function(x) x-x[1]) # Set position 1 to 0
+        .checkGenMap(genMap)
       }
 
+      genLen = .checkGenLen(genLen, genMap)
       if(is.null(centromere)){
-        centromere=sapply(genMap,max)/2
+        centromere=genLen/2
       }
-      stopifnot(length(genMap)==self$nChr,
-                centromere<=sapply(genMap,max))
+      stopifnot("genMap must have one element per chromosome"=
+                  length(genMap)==self$nChr,
+                "centromere must not be negative"=
+                  all(centromere>=0),
+                "centromere must not be past the end of its chromosome"=
+                  all(centromere<=genLen))
 
       tmp = do.call("c",lapply(genMap,length))
-      stopifnot(all(tmp==private$.segSites))
+      stopifnot("genMap must have the same number of loci on each chromosome as the founder population"=
+                  all(tmp==private$.segSites))
 
       private$.sepMap = TRUE
       private$.maleMap = genMap
       private$.maleCentromere = centromere
+      private$.maleGenLen = genLen
       invisible(self)
     },
 
     #### Internal (public) ----
 
-    #' @description For internal use only.
-    #'
-    #' @param lastId ID of last individual
-    #' @param id the name of each individual
-    #' @param mother vector of mother iids
-    #' @param father vector of father iids
-    #' @param isDH indicator for DH lines
-    #' @param hist new recombination history
-    #' @param ploidy ploidy level
+    # For internal use only. Records new individuals and their
+    # recombination history; called by .newPop.
     addToRec = function(lastId,id,mother,father,isDH,
                         hist,ploidy){
       nNewInd = lastId-private$.lastId
@@ -2217,15 +1781,21 @@ SimParam = R6Class(
         }
         private$.hasHap = c(private$.hasHap, rep(FALSE, nNewInd))
         private$.isFounder = c(private$.isFounder, rep(TRUE, nNewInd))
-        names(newRecHist) = id
         private$.recHist = c(private$.recHist, newRecHist)
         private$.lastHaplo = tmpLastHaplo
       }else{
-        # Add hist to recombination history
+        # Histories are stored packed, one integer vector per individual,
+        # which is what meiosis returns. A history built in R as nested
+        # lists, as doubleGenome and mergeGenome do, is packed here. The
+        # IDs are not stored with it, because the pedigree's row names
+        # already hold them.
+        stopifnot(length(hist)==nNewInd)
+        if(is.list(hist[[1]])){
+          hist = packHist(hist)
+        }
         private$.hasHap = c(private$.hasHap, rep(FALSE, nNewInd))
         private$.isFounder = c(private$.isFounder, rep(FALSE, nNewInd))
-        names(hist) = id
-        private$.recHist = c(private$.recHist, hist)
+        private$.recHist = c(private$.recHist, unname(hist))
       }
       private$.pedigree = rbind(private$.pedigree, tmp)
       private$.lastId = lastId
@@ -2233,63 +1803,48 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description For internal use only.
-    #'
-    #' @param iid internal ID
+    # For internal use only. Returns IBD haplotypes by iid; called by
+    # pullIbdHaplo.
     ibdHaplo = function(iid){
-      if(all(private$.hasHap[iid])){
-        # Return relevant haplotypes
-        return(private$.hap[as.character(iid)])
+      # The cache is a list indexed by iid. It was once keyed by name, and
+      # every lookup and insertion then searched or copied the whole list,
+      # which made filling it quadratic in the size of the pedigree.
+      if(length(private$.hap)<private$.lastId){
+        length(private$.hap) = private$.lastId
       }
 
-      ## Fill in missing haplotypes
-
-      # Determine unique iid for needed individuals without hap data
-      uid = list()
-      i = 1L
-      uid[[i]] = unique(iid)
-      while(any(uid[[i]]!=0L)){
-        i = i+1L
-        uid[[i]] = unique(c(private$.pedigree[uid[[i-1]],1:2]))
-      }
-      uid = unique(unlist(uid))
-      uid = sort(uid)[-1] # First one is always zero
-      uid = uid[!private$.hasHap[uid]]
-
-      # Split uid by founder and non-founder
-      fuid = uid[private$.isFounder[uid]]
-      nfuid = uid[!private$.isFounder[uid]]
-
-      # Set hap for founders
-      if(length(fuid)>0){
-        nChr = length(private$.femaleMap)
-        newHap = getFounderIbd(founder=private$.recHist[fuid],
-                               nChr=nChr)
-        names(newHap) = as.character(fuid)
-        private$.hap = c(private$.hap, newHap)
-        private$.hasHap[fuid] = TRUE
-      }
-
-      # Set hap for non-founders
-      if(length(nfuid)>0){
-        for(id in nfuid){
-          mother = as.character(private$.pedigree[id,1])
-          father = as.character(private$.pedigree[id,2])
-          private$.hap[[as.character(id)]] =
-            getNonFounderIbd(recHist=private$.recHist[[id ]],
-                             mother=private$.hap[[mother]],
-                             father=private$.hap[[father]])
-          private$.hasHap[id] = TRUE
+      if(!all(private$.hasHap[iid])){
+        # Find the individuals lacking IBD haplotypes that are needed:
+        # those requested and, recursively, their parents. The ancestors of
+        # an individual that already has them are not needed.
+        need = logical(private$.lastId)
+        cur = unique(iid)
+        while(length(cur)>0L){
+          cur = cur[cur>0L]
+          cur = cur[!need[cur] & !(private$.hasHap[cur] %in% TRUE)]
+          need[cur] = TRUE
+          cur = unique(c(private$.pedigree[cur,1:2]))
         }
+        uid = which(need)
+
+        # Parents always have smaller iids than their progeny, so a single
+        # pass in iid order computes every parent before it is used
+        private$.hap[uid] = computeIbd(uid=uid,
+                                       mother=private$.pedigree[uid,1],
+                                       father=private$.pedigree[uid,2],
+                                       isFounder=private$.isFounder[uid],
+                                       recHist=private$.recHist[uid],
+                                       hap=private$.hap,
+                                       nChr=length(private$.femaleMap))
+        private$.hasHap[uid] = TRUE
       }
 
-      # Return relevant haplotypes
-      return(private$.hap[as.character(iid)])
+      # Return relevant haplotypes, packed as by packHist
+      return(private$.hap[iid])
     },
 
-    #' @description For internal use only.
-    #'
-    #' @param lastId last ID assigned
+    # For internal use only. Moves the ID counter on when the pedigree
+    # is not tracked; called by .newPop.
     updateLastId = function(lastId){
       lastId = as.integer(lastId)
       stopifnot(lastId>=private$.lastId)
@@ -2297,13 +1852,8 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    #' @description For internal use only.
-    #'
-    #' @param lastId ID of last individual
-    #' @param id the name of each individual
-    #' @param mother vector of mother iids
-    #' @param father vector of father iids
-    #' @param isDH indicator for DH lines
+    # For internal use only. Records new individuals in the pedigree;
+    # called by .newPop.
     addToPed = function(lastId,id,mother,father,isDH){
       nNewInd = lastId-private$.lastId
       stopifnot(nNewInd>0)
@@ -2319,6 +1869,33 @@ SimParam = R6Class(
       private$.pedigree = rbind(private$.pedigree,tmp)
       private$.lastId = lastId
       invisible(self)
+    },
+
+    # For internal use only. Returns the inbreeding coefficients of a
+    # pedigree collected by .prunePed, computing those not known yet and
+    # keeping them by iid for later calls. An individual's inbreeding
+    # coefficient never changes once it exists, because the pedigree only
+    # grows, and resetPed cuts the cache back with the pedigree. Missing
+    # values are NA, which pads the cache when it is lengthened.
+    pedInbreeding = function(ped){
+      if(length(private$.pedF)<private$.lastId){
+        length(private$.pedF) = private$.lastId
+      }
+      F = private$.pedF[ped$iid]
+      if(anyNA(F)){
+        F = c(calcPedInbreeding(ped$mother, ped$father, ped$isDH, F,
+                                ped$ploidy))
+        private$.pedF[ped$iid] = F
+      }
+      return(F)
+    },
+
+    # For internal use only. Returns the lastId of every call to resetPed,
+    # in order. A reset that discards individuals lets new ones take their
+    # iids, so a pedigree BLUP fit uses this to tell whether the individuals
+    # it was fitted to still exist.
+    pedResets = function(){
+      private$.pedResets
     }
 
   ),
@@ -2335,6 +1912,8 @@ SimParam = R6Class(
     .sepMap="logical",
     .femaleCentromere="numeric",
     .maleCentromere="numeric",
+    .femaleGenLen="numeric",
+    .maleGenLen="numeric",
     .lastId="integer",
     .isTrackPed="logical",
     .pedigree="matrix",
@@ -2348,6 +1927,8 @@ SimParam = R6Class(
     .hasHap="logical",
     .hap="list",
     .isFounder="logical",
+    .pedF="numeric",
+    .pedResets="integer",
     .activeQtl = "LociMap",
     .qtlIndex = "list",
 
@@ -2746,6 +2327,45 @@ SimParam = R6Class(
       }
     },
 
+    #' @field genLen genetic length of each chromosome. A chromosome
+    #' runs from position 0 to its genetic length, which can lie past
+    #' its last locus.
+    genLen=function(value){
+      if(missing(value)){
+        if(private$.sepMap){
+          (private$.femaleGenLen+private$.maleGenLen)/2
+        }else{
+          private$.femaleGenLen
+        }
+      }else{
+        stop("`$genLen` is read only",call.=FALSE)
+      }
+    },
+
+    #' @field femaleGenLen genetic length of each chromosome on the
+    #' female genetic map
+    femaleGenLen=function(value){
+      if(missing(value)){
+        private$.femaleGenLen
+      }else{
+        stop("`$femaleGenLen` is read only",call.=FALSE)
+      }
+    },
+
+    #' @field maleGenLen genetic length of each chromosome on the
+    #' male genetic map
+    maleGenLen=function(value){
+      if(missing(value)){
+        if(private$.sepMap){
+          private$.maleGenLen
+        }else{
+          private$.femaleGenLen
+        }
+      }else{
+        stop("`$maleGenLen` is read only",call.=FALSE)
+      }
+    },
+
     #' @field lastId last ID number assigned
     lastId=function(value){
       if(missing(value)){
@@ -2785,16 +2405,30 @@ SimParam = R6Class(
     #' @field recHist list of historic recombination events
     recHist=function(value){
       if(missing(value)){
-        private$.recHist
+        # Histories are stored packed and are expanded here into the
+        # nested lists, named by ID, that this field has always returned
+        output = unpackHist(private$.recHist)
+        if(length(output)>0L){
+          names(output) = rownames(private$.pedigree)[seq_along(output)]
+        }
+        output
       }else{
         stop("`$recHist` is read only",call.=FALSE)
       }
     },
 
-    #' @field haplotypes list of computed IBD haplotypes
+    #' @field haplotypes list of computed IBD haplotypes, named by
+    #' internal ID
     haplotypes=function(value){
       if(missing(value)){
-        private$.hap
+        # Stored packed and indexed by iid, so expanded and named here
+        take = which(private$.hasHap)
+        take = take[take<=length(private$.hap)]
+        output = unpackHist(private$.hap[take])
+        if(length(output)>0L){
+          names(output) = as.character(take)
+        }
+        output
       }else{
         stop("`$haplotypes` is read only",call.=FALSE)
       }
@@ -3212,4 +2846,23 @@ findQtlIndex = function(activeQtl, traitQtl){
                     traitQtl@lociLoc, sep="_")
 
   return(match(traitLoci, activeLoci))
+}
+
+# The genetic length of each chromosome on the female or male map of a
+# SimParam. A SimParam saved before genLen existed has no such field, and
+# reading it gives NULL, so it falls back to the position of each
+# chromosome's last locus, which is where those chromosomes ended.
+.simGenLen = function(simParam, female=TRUE){
+  if(female){
+    genLen = simParam$femaleGenLen
+    if(is.null(genLen)){
+      genLen = .lastLocus(simParam$femaleMap)
+    }
+  }else{
+    genLen = simParam$maleGenLen
+    if(is.null(genLen)){
+      genLen = .lastLocus(simParam$maleMap)
+    }
+  }
+  return(genLen)
 }

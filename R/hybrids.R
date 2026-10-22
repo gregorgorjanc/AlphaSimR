@@ -120,7 +120,8 @@ hybridCross = function(females, males,
       stop("nLoci does not match between females and males")
     }
     if(!isTRUE(all.equal(females@genMap, males@genMap)) |
-       !isTRUE(all.equal(females@centromere, males@centromere))){
+       !isTRUE(all.equal(females@centromere, males@centromere)) |
+       !isTRUE(all.equal(.getGenLen(females), .getGenLen(males)))){
       stop("genMap does not match between females and males")
     }
     namedInput = is(females,"NamedMapPop") & is(males,"NamedMapPop")
@@ -139,9 +140,7 @@ hybridCross = function(females, males,
       stop(paste("v, p and quadProb can only be set when females and males",
                  "are map populations. Set them on the SimParam instead"))
     }
-    if(is.null(simParam)){
-      simParam = get("SP",envir=.GlobalEnv)
-    }
+    simParam = getSimParam(simParam)
     if(is.null(nThreads)){
       nThreads = simParam$nThreads
     }else{
@@ -160,6 +159,24 @@ hybridCross = function(females, males,
     }else{
       stop(paste0("crossPlan=",crossPlan," is not a valid option"))
     }
+  }
+  if(is.matrix(crossPlan) && is.character(crossPlan)){ #Match by ID
+    crossPlan = cbind(match(crossPlan[,1],females@id),
+                      match(crossPlan[,2],males@id))
+    if(any(is.na(crossPlan))){
+      stop("Failed to match supplied IDs")
+    }
+  }
+  # makeCross2 checks crossPlan as well, but returnHybridPop=TRUE does not
+  # go through it, and the C++ code indexes the genotypes with crossPlan
+  # directly
+  if(!is.matrix(crossPlan) || !is.numeric(crossPlan) ||
+     (ncol(crossPlan)!=2L) ||
+     any(is.na(crossPlan)) ||
+     any(crossPlan<1) ||
+     any(crossPlan[,1]>nInd(females)) ||
+     any(crossPlan[,2]>nInd(males))){
+    stop("Invalid crossPlan")
   }
 
   #Set id
@@ -194,7 +211,8 @@ hybridCross = function(females, males,
                  geno=output@geno,
                  genMap=mapPop@genMap,
                  centromere=mapPop@centromere,
-                 inbred=FALSE))
+                 inbred=FALSE,
+                 genLen=.getGenLen(mapPop)))
     }
     # The parents' ids came from the temporary SimParam and mean nothing
     # outside this call, so no ids are returned
@@ -206,7 +224,8 @@ hybridCross = function(females, males,
                geno=output@geno,
                genMap=mapPop@genMap,
                centromere=mapPop@centromere,
-               inbred=FALSE))
+               inbred=FALSE,
+               genLen=.getGenLen(mapPop)))
   }
 
   #Return HybridPop-class
@@ -358,7 +377,8 @@ calcGCA = function(pop,use="pheno"){
   if(nlevels(female)==1){
     GCAf = matrix(colMeans(y),nrow=1)
   }else{
-    if(nlevels(male)==1){
+    if(nlevels(male)==1 & nlevels(female)==nrow(y)){
+      #One record per female, already in level order
       GCAf = y
     }else{
       if(balanced){
@@ -379,7 +399,8 @@ calcGCA = function(pop,use="pheno"){
   if(nlevels(male)==1){
     GCAm = matrix(colMeans(y),nrow=1)
   }else{
-    if(nlevels(female)==1){
+    if(nlevels(female)==1 & nlevels(male)==nrow(y)){
+      #One record per male, already in level order
       GCAm = y
     }else{
       if(balanced){
@@ -473,16 +494,15 @@ setPhenoGCA = function(pop, testers, use="pheno", h2=NULL, H2=NULL,
                        varE=NULL, corE=NULL, reps=1, fixEff=1L, p=NULL,
                        inbred=FALSE, onlyPheno=FALSE, simParam=NULL,
                        nThreads=NULL, ...){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
     nThreads = as.integer(nThreads)
   }
   if(is(pop,"MultiPop")){
-    stopifnot(class(testers)=="Pop", !onlyPheno)
+    stopifnot("testers must be a Pop"=class(testers)=="Pop",
+              "onlyPheno must be FALSE for a MultiPop"=!onlyPheno)
     pop@pops = lapply(pop@pops, setPhenoGCA, testers=testers,
                       use=use, h2=h2, H2=H2, varE=varE, corE=corE,
                       reps=reps, fixEff=fixEff, p=p, inbred=inbred,
@@ -493,7 +513,8 @@ setPhenoGCA = function(pop, testers, use="pheno", h2=NULL, H2=NULL,
   if(any(duplicated(pop@id))){
     stop("This function does not work with duplicate IDs")
   }
-  stopifnot(class(pop)=="Pop",class(testers)=="Pop")
+  stopifnot("pop must be a Pop"=class(pop)=="Pop",
+            "testers must be a Pop"=class(testers)=="Pop")
   use = tolower(use)
   #Make hybrids
   tmp = hybridCross(females=pop, males=testers, crossPlan="testcross",
@@ -601,16 +622,15 @@ setPhenoProgTest = function(pop, testPop, nMatePerInd=1L, use="pheno",
                             h2=NULL, H2=NULL, varE=NULL, corE=NULL,
                             reps=1, fixEff=1L, p=NULL, onlyPheno=FALSE,
                             simParam=NULL,nThreads=NULL, ...){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
     nThreads = as.integer(nThreads)
   }
   if(is(pop,"MultiPop")){
-    stopifnot(class(testPop)=="Pop", !onlyPheno)
+    stopifnot("testPop must be a Pop"=class(testPop)=="Pop",
+              "onlyPheno must be FALSE for a MultiPop"=!onlyPheno)
     pop@pops = lapply(pop@pops, setPhenoProgTest, testPop=testPop,
                       nMatePerInd=nMatePerInd, use=use, h2=h2, H2=H2,
                       varE=varE, corE=corE, reps=reps, fixEff=fixEff,
@@ -621,7 +641,8 @@ setPhenoProgTest = function(pop, testPop, nMatePerInd=1L, use="pheno",
   if(any(duplicated(pop@id))){
     stop("This function does not work with duplicate IDs")
   }
-  stopifnot(class(pop)=="Pop",class(testPop)=="Pop")
+  stopifnot("pop must be a Pop"=class(pop)=="Pop",
+            "testPop must be a Pop"=class(testPop)=="Pop")
   use = tolower(use)
   #Make hybrids
   tmp = randCross2(females=pop, males=testPop, nCrosses=nInd(pop)*nMatePerInd,

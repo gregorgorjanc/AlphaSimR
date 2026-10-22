@@ -41,6 +41,32 @@ selectLoci = function(chr, inLociPerChr, inLociLoc){
               lociLoc=outLociLoc))
 }
 
+#' Check a haplotype selector
+#'
+#' Checks the haplo argument of the pull*Haplo functions. A single
+#' haplotype is read through a raw pointer in C++, so a value outside
+#' 1 to ploidy would read memory outside the genotypes.
+#'
+#' @param haplo either "all" or a single haplotype number
+#' @param ploidy ploidy level of the population
+#'
+#' @return "all", or haplo as an integer
+#'
+#' @keywords internal
+checkHaplo = function(haplo, ploidy){
+  if(identical(haplo, "all")){
+    return(haplo)
+  }
+  # The range is checked before the whole number test so that a very large
+  # value never reaches as.integer, which would turn it into NA
+  if((length(haplo)!=1L) || !is.numeric(haplo) || is.na(haplo) ||
+     (haplo<1) || (haplo>ploidy) || (haplo!=round(haplo))){
+    stop(paste0("haplo must be \"all\" or a whole number from 1 to ",
+                ploidy))
+  }
+  return(haplo)
+}
+
 #' Retrieves marker names from genMap
 #'
 #' @param lociPerChr number of loci per chromosome
@@ -213,9 +239,7 @@ getGenMap = function(object=NULL, sex="A"){
 #' @export
 getSnpMap = function(snpChip=1, sex="A", simParam=NULL){
   
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   
   #Extract genetic map and SNP positions
   if(sex=="A"){
@@ -271,7 +295,8 @@ getSnpMap = function(snpChip=1, sex="A", simParam=NULL){
 #' @description Retrieves the genetic map for the 
 #' QTL of a given trait.
 #' 
-#' @param trait an integer indicating which trait's QTL to return
+#' @param trait an integer or a trait name indicating which trait's QTL
+#' to return
 #' @param sex determines which sex specific map 
 #' is returned. Options are "A" for average map, "F" 
 #' for female map, and "M" for male map. All options are 
@@ -303,9 +328,7 @@ getSnpMap = function(snpChip=1, sex="A", simParam=NULL){
 #' @export
 getQtlMap = function(trait=1, sex="A", simParam=NULL){
   
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   
   if(is.character(trait)){
     # Suspect trait is a name
@@ -390,9 +413,7 @@ getQtlMap = function(trait=1, sex="A", simParam=NULL){
 #' @export
 pullSnpGeno = function(pop, snpChip=1, chr=NULL, asRaw=FALSE, simParam=NULL,
                        nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -435,7 +456,7 @@ pullSnpGeno = function(pop, snpChip=1, chr=NULL, asRaw=FALSE, simParam=NULL,
 #' @description Retrieves QTL genotype data
 #'
 #' @param pop an object of \code{\link{Pop-class}}
-#' @param trait an integer. Indicates which trait's
+#' @param trait an integer or a trait name. Indicates which trait's
 #' QTL genotypes to retrieve.
 #' @param chr a vector of chromosomes to retrieve. If NULL,
 #' all chromosomes are retrieved.
@@ -465,9 +486,7 @@ pullSnpGeno = function(pop, snpChip=1, chr=NULL, asRaw=FALSE, simParam=NULL,
 #' @export
 pullQtlGeno = function(pop, trait=1, chr=NULL, asRaw=FALSE, simParam=NULL,
                        nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -553,9 +572,7 @@ pullSegSiteGeno = function(pop, chr=NULL, asRaw=FALSE, simParam=NULL,
     }
     map = pop@genMap
   }else{
-    if(is.null(simParam)){
-      simParam = get("SP",envir=.GlobalEnv)
-    }
+    simParam = getSimParam(simParam)
     
     allLoci = unlist(c(sapply(simParam$segSites, function(x) 1:x)))
     lociTot = simParam$segSites
@@ -625,9 +642,7 @@ pullSegSiteGeno = function(pop, chr=NULL, asRaw=FALSE, simParam=NULL,
 pullSnpHaplo = function(pop, snpChip=1, haplo="all",
                         chr=NULL, asRaw=FALSE, simParam=NULL,
                         nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -651,6 +666,7 @@ pullSnpHaplo = function(pop, snpChip=1, haplo="all",
   lociPerChr = tmp$lociPerChr
   lociLoc = tmp$lociLoc
   
+  haplo = checkHaplo(haplo, pop@ploidy)
   if(haplo=="all"){
     output = getHaplo(pop@geno,lociPerChr,lociLoc,nThreads)
     
@@ -667,7 +683,7 @@ pullSnpHaplo = function(pop, snpChip=1, haplo="all",
     }
   }else{
     output = getOneHaplo(pop@geno,lociPerChr,lociLoc,
-                         as.integer(haplo),nThreads)
+                         haplo,nThreads)
     
     if(!asRaw){
       output = convToImat(output)
@@ -690,7 +706,7 @@ pullSnpHaplo = function(pop, snpChip=1, haplo="all",
 #' @description Retrieves QTL haplotype data
 #'
 #' @param pop an object of \code{\link{Pop-class}}
-#' @param trait an integer. Indicates which trait's
+#' @param trait an integer or a trait name. Indicates which trait's
 #' QTL haplotypes to retrieve.
 #' @param haplo either "all" for all haplotypes or an integer
 #' for a single set of haplotypes. Use a value of 1 for female
@@ -724,9 +740,7 @@ pullSnpHaplo = function(pop, snpChip=1, haplo="all",
 pullQtlHaplo = function(pop, trait=1, haplo="all",
                         chr=NULL, asRaw=FALSE, simParam=NULL,
                         nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -751,6 +765,7 @@ pullQtlHaplo = function(pop, trait=1, haplo="all",
   
   lociLoc = tmp$lociLoc
   
+  haplo = checkHaplo(haplo, pop@ploidy)
   if(haplo=="all"){
     output = getHaplo(pop@geno,lociPerChr,lociLoc,nThreads)
     
@@ -767,7 +782,7 @@ pullQtlHaplo = function(pop, trait=1, haplo="all",
     }
   }else{
     output = getOneHaplo(pop@geno,lociPerChr,lociLoc,
-                         as.integer(haplo),nThreads)
+                         haplo,nThreads)
     
     if(!asRaw){
       output = convToImat(output)
@@ -837,9 +852,7 @@ pullSegSiteHaplo = function(pop, haplo="all",
     }
     map = pop@genMap
   }else{
-    if(is.null(simParam)){
-      simParam = get("SP",envir=.GlobalEnv)
-    }
+    simParam = getSimParam(simParam)
     allLoci = unlist(c(sapply(simParam$segSites, function(x) 1:x)))
     lociTot = simParam$segSites
     if(is.null(nThreads)){
@@ -856,6 +869,7 @@ pullSegSiteHaplo = function(pop, haplo="all",
   }else{
     chr = 1:pop@nChr
   }
+  haplo = checkHaplo(haplo, pop@ploidy)
   if(haplo=="all"){
     output = getHaplo(pop@geno,
                       lociTot,
@@ -877,7 +891,7 @@ pullSegSiteHaplo = function(pop, haplo="all",
     output = getOneHaplo(pop@geno,
                          lociTot,
                          allLoci,
-                         as.integer(haplo),
+                         haplo,
                          nThreads)
     
     if(!asRaw){
@@ -932,9 +946,7 @@ pullSegSiteHaplo = function(pop, haplo="all",
 #' @export
 pullIbdHaplo = function(pop, chr=NULL, snpChip=NULL, simParam=NULL,
                         nThreads=NULL){
-  if(is.null(simParam)){
-    simParam = get("SP",envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
@@ -1046,9 +1058,7 @@ pullMarkerGeno = function(pop, markers, asRaw=FALSE, simParam=NULL,
     }
     genMap = pop@genMap
   }else{
-    if(is.null(simParam)){
-      simParam = get("SP",envir=.GlobalEnv)
-    }
+    simParam = getSimParam(simParam)
     if(is.null(nThreads)){
       nThreads = simParam$nThreads
     }else{
@@ -1137,9 +1147,7 @@ pullMarkerHaplo = function(pop, markers, haplo="all", asRaw=FALSE,
     }
     genMap = pop@genMap
   }else{
-    if(is.null(simParam)){
-      simParam = get("SP",envir=.GlobalEnv)
-    }
+    simParam = getSimParam(simParam)
     if(is.null(nThreads)){
       nThreads = simParam$nThreads
     }else{
@@ -1151,6 +1159,7 @@ pullMarkerHaplo = function(pop, markers, haplo="all", asRaw=FALSE,
   # Map markers to genetic map
   lociMap = mapLoci(markers, genMap)
   
+  haplo = checkHaplo(haplo, pop@ploidy)
   if(haplo=="all"){
     output = getHaplo(pop@geno, lociMap$lociPerChr, lociMap$lociLoc, nThreads)
     
@@ -1167,7 +1176,7 @@ pullMarkerHaplo = function(pop, markers, haplo="all", asRaw=FALSE,
     }
   }else{
     output = getOneHaplo(pop@geno, lociMap$lociPerChr, lociMap$lociLoc,
-                         as.integer(haplo), nThreads)
+                         haplo, nThreads)
     
     if(!asRaw){
       output = convToImat(output)
@@ -1250,9 +1259,7 @@ setMarkerHaplo = function(pop, haplo, simParam=NULL, nThreads=NULL){
       nThreads = as.integer(nThreads)
     }
   }else{
-    if(is.null(simParam)){
-      simParam = get("SP",envir=.GlobalEnv)
-    }
+    simParam = getSimParam(simParam)
     genMap = simParam$genMap
     if(is.null(nThreads)){
       nThreads = simParam$nThreads
