@@ -3,13 +3,14 @@
 \docType{class}
 \name{Pop-class}
 \alias{Pop-class}
+\alias{[,Pop,ANY,ANY,ANY-method}
 \alias{[,Pop-method}
 \alias{c,Pop-method}
 \alias{show,Pop-method}
 \alias{length,Pop-method}
 \title{Population}
 \usage{
-\S4method{[}{Pop}(x, i)
+\S4method{[}{Pop,ANY,ANY,ANY}(x, i)
 
 \S4method{c}{Pop}(x, ...)
 
@@ -32,7 +33,7 @@ phenotypes, and pedigrees.
 }
 \section{Methods (by generic)}{
 \itemize{
-\item \code{[}: Extract Pop by index or id
+\item \code{x = Pop[i = ANY, j = ANY, drop = ANY]}: Extract Pop by index or id
 
 \item \code{c(Pop)}: Combine multiple Pops
 
@@ -63,7 +64,7 @@ gv reflects gv when p=0.5. Dimensions are nInd by nTraits.}
 \item{\code{pheno}}{matrix of phenotypic values. Dimensions are nInd by nTraits.}
 
 \item{\code{ebv}}{matrix of estimated breeding values. Dimensions are nInd rows and
-a variable number of columns. The variable number of columns enable storing
+a variable number of columns. The variable number of columns enables storing
 estimates for different traits and/or for different kinds of values per
 individual (for example, estimated breeding values and estimated genetic
 values, etc.). Column names should be used to distinguish the estimates of
@@ -82,11 +83,11 @@ have a generic length and subset method.
 This list is normally empty and exists solely as an
 open slot available for users to store extra information about individuals.}
 
-\item{\code{miscPop}}{a list of any length containing optional meta data for the
+\item{\code{miscPop}}{a list of additional miscellaneous data for the
 population (see example in \code{\link{newPop}}).
 This list is empty unless information is supplied by the user.
 Note that the list is emptied every time the population is subsetted or
-combined because the meta data for old population might not be valid anymore.}
+combined because the meta data for the old population might not be valid anymore.}
 }}
 
 \seealso{

@@ -10,7 +10,7 @@ mergeMultiPops(..., level = 0)
 \item{...}{\code{\link{Pop-class}} or \code{\link{MultiPop-class}} objects;
 \code{NULL} values are ignored.}
 
-\item{level}{Integer scalar >= 0 to merge at a sepecific level of nesting;
+\item{level}{Integer scalar >= 0 to merge at a specific level of nesting;
 see Details.}
 }
 \value{
@@ -26,15 +26,15 @@ merging is controlled by the \code{level} argument (see Details).
 }
 \details{
 The function accepts multiple inputs and merges them according to the
-\code{level} argument.
-\code{level = 0}: merge all \code{Pop} or \code{MultiPop} objects in the 
-  inputs into a single \code{Pop} object (the inputs are first completely 
-  flattened then merged).
-\code{level = 1}: merge inputs into a \code{MultiPop} so that each item is a
+\code{level} argument.  \cr
+- \code{level = 0}: merge all \code{Pop} or \code{MultiPop} objects in the
+  inputs into a single \code{Pop} object (the inputs are first completely
+  flattened then merged).  \cr
+- \code{level = 1}: merge inputs into a \code{MultiPop} so that each item is a
   \code{Pop} (level 1). Each input is first flattened to level 1 and its
   \code{Pop} objects merged into one \code{Pop}, and then all these \code{Pop}
-  objects are merged into a single \code{MultiPop}.
-\code{level > 1}: merge inputs into a \code{MultiPop} while preserving top
+  objects are merged into a single \code{MultiPop}.  \cr
+- \code{level > 1}: merge inputs into a \code{MultiPop} while preserving top
   \code{level} structure. Each input is first flattened to the requested
   \code{level} and its items merged into a single \code{MultiPop}, and then
   inputs are merged.

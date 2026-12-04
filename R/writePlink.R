@@ -3,7 +3,7 @@
 #' @description
 #' Writes a Pop-class to PLINK PED and MAP files. The arguments 
 #' for this function were chosen for consistency with 
-#' \code{\link{RRBLUP2}}. The base pair coordinate will the locus
+#' \code{\link{RRBLUP}}. The base pair coordinate will be the locus
 #' position as stored in AlphaSimR and not an actual base pair 
 #' position. This is because AlphaSimR doesn't track base pair 
 #' positions, only relative positions for the loci used in the 
@@ -21,14 +21,15 @@
 #' @param useQtl should QTL genotypes be used instead of a SNP chip. 
 #' If TRUE, snpChip specifies which trait's QTL to use, and thus these 
 #' QTL may not match the QTL underlying the phenotype supplied in traits.
-#' @param simParam an object of \code{\link{SimParam}}
+#' @param simParam an object of class \code{\link{SimParam}}. If
+#' \code{NULL}, the function uses the object named \code{SP} from the
+#' global environment.
 #' @param nThreads number of threads to use if OpenMP is available.
 #' If \code{NULL}, the number is obtained from \code{simParam$nThreads}.
 #' @param ... additional arguments if using a function for 
 #' traits
 #'
 #' @examples 
-#' \dontrun{
 #' #Create founder haplotypes
 #' founderPop = quickHaplo(nInd=10, nChr=1, segSites=15)
 #' 
@@ -43,9 +44,10 @@
 #' #Create population
 #' pop = newPop(rawPop = founderPop)
 #' 
-#' # Write out PLINK files
-#' writePlink(pop, baseName="test")
-#' }
+#' # Write out PLINK files, here to a temporary directory
+#' baseName = file.path(tempdir(), "test")
+#' writePlink(pop, baseName=baseName)
+#' \dontshow{unlink(Sys.glob(paste0(baseName, ".*")))}
 #' @export
 writePlink = function(pop, baseName, traits=1, use="pheno", 
                       snpChip=1, useQtl=FALSE, simParam=NULL, 
@@ -53,9 +55,7 @@ writePlink = function(pop, baseName, traits=1, use="pheno",
   if(pop@ploidy!=2L){
     stop("writePlink() only supports ploidy=2")
   } 
-  if(is.null(simParam)){ 
-    simParam = get("SP", envir=.GlobalEnv)
-  }
+  simParam = getSimParam(simParam)
   if(is.null(nThreads)){
     nThreads = simParam$nThreads
   }else{
