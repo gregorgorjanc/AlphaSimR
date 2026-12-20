@@ -1,5 +1,4 @@
 #include <RcppArmadillo.h>
-#include <boost/random/gamma_distribution.hpp>
 #include <boost/random/normal_distribution.hpp>
 #include <cmath>
 
@@ -156,17 +155,7 @@ rngPtr cloneStream(const dqrng::rng64_t &baseRng, uint64_t stream) {
 // Samples one U(0, 1) deviate from the supplied RNG.
 double runif(rngEngine &rng) { return rng.uniform01(); }
 
-// Samples n U(0, 1) deviates from the supplied RNG.
-arma::vec runifVec(arma::uword n, rngEngine &rng) {
-  arma::vec output(n);
-  for (arma::uword i = 0; i < n; ++i) {
-    output(i) = rng.uniform01();
-  }
-  return output;
-}
-
 // Samples n N(mean, sd^2) deviates from the supplied RNG.
-// Use Boost here so normal and gamma draws share the same distribution layer.
 arma::vec rnormVec(arma::uword n, double mean, double sd, rngEngine &rng) {
   arma::vec output(n);
   boost::random::normal_distribution<double> dist(mean, sd);
@@ -176,11 +165,27 @@ arma::vec rnormVec(arma::uword n, double mean, double sd, rngEngine &rng) {
   return output;
 }
 
+// Samples n Rademacher deviates, each -1 or 1 with equal probability, from
+// the supplied RNG. Each 64-bit draw supplies the signs of 64 deviates, from
+// its lowest bit up, so the deviates depend only on the generator's state
+// and n.
+arma::vec rsignVec(arma::uword n, rngEngine &rng) {
+  arma::vec output(n);
+  uint64_t bits = 0;
+  for (arma::uword i = 0; i < n; ++i) {
+    if ((i % 64) == 0) {
+      bits = rng();
+    }
+    output(i) = (bits & 1U) ? 1.0 : -1.0;
+    bits >>= 1;
+  }
+  return output;
+}
+
 // Samples n Gamma(shape, scale) deviates from the supplied RNG.
-// Use Boost here so normal and gamma draws share the same distribution layer.
 arma::vec rgammaVec(arma::uword n, double shape, double scale, rngEngine &rng) {
   arma::vec output(n);
-  boost::random::gamma_distribution<double> dist(shape, scale);
+  gammaSampler dist(shape, scale);
   for (arma::uword i = 0; i < n; ++i) {
     output(i) = dist(rng);
   }
@@ -247,4 +252,11 @@ arma::ivec rngDiagnosticsSamplePoisson(double lambda, arma::uword reps,
   }
 
   return output;
+}
+
+// [[Rcpp::export]]
+arma::vec rngDiagnosticsSampleGamma(double shape, double scale,
+                                    arma::uword reps, uint64_t seed) {
+  dqrng::rng64_t rng = alphasimrRng::createRng(seed);
+  return alphasimrRng::rgammaVec(reps, shape, scale, *rng);
 }

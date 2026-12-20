@@ -84,48 +84,6 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// callFastRRBLUP
-Rcpp::List callFastRRBLUP(arma::vec y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, double Vu, double Ve, arma::uword maxIter, bool estVarComp, arma::uvec subset, int nThreads);
-RcppExport SEXP _AlphaSimR_callFastRRBLUP(SEXP ySEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuSEXP, SEXP VeSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP subsetSEXP, SEXP nThreadsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< arma::vec >::type y(ySEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type x(xSEXP);
-    Rcpp::traits::input_parameter< const Rcpp::S4& >::type pop(popSEXP);
-    Rcpp::traits::input_parameter< arma::Col<int>& >::type lociPerChr(lociPerChrSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type lociLoc(lociLocSEXP);
-    Rcpp::traits::input_parameter< double >::type Vu(VuSEXP);
-    Rcpp::traits::input_parameter< double >::type Ve(VeSEXP);
-    Rcpp::traits::input_parameter< arma::uword >::type maxIter(maxIterSEXP);
-    Rcpp::traits::input_parameter< bool >::type estVarComp(estVarCompSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type subset(subsetSEXP);
-    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP(y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads));
-    return rcpp_result_gen;
-END_RCPP
-}
-// callFastRRBLUP_MV
-Rcpp::List callFastRRBLUP_MV(const arma::mat& Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, const arma::mat& VuIn, const arma::mat& VeIn, arma::uword maxIter, bool estVarComp, arma::uvec subset, int nThreads);
-RcppExport SEXP _AlphaSimR_callFastRRBLUP_MV(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuInSEXP, SEXP VeInSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP subsetSEXP, SEXP nThreadsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< const arma::mat& >::type Y(YSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type x(xSEXP);
-    Rcpp::traits::input_parameter< const Rcpp::S4& >::type pop(popSEXP);
-    Rcpp::traits::input_parameter< arma::Col<int>& >::type lociPerChr(lociPerChrSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type lociLoc(lociLocSEXP);
-    Rcpp::traits::input_parameter< const arma::mat& >::type VuIn(VuInSEXP);
-    Rcpp::traits::input_parameter< const arma::mat& >::type VeIn(VeInSEXP);
-    Rcpp::traits::input_parameter< arma::uword >::type maxIter(maxIterSEXP);
-    Rcpp::traits::input_parameter< bool >::type estVarComp(estVarCompSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type subset(subsetSEXP);
-    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP_MV(Y, x, pop, lociPerChr, lociLoc, VuIn, VeIn, maxIter, estVarComp, subset, nThreads));
-    return rcpp_result_gen;
-END_RCPP
-}
 // callRRBLUP
 Rcpp::List callRRBLUP(arma::mat y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int nThreads, arma::vec theta);
 RcppExport SEXP _AlphaSimR_callRRBLUP(SEXP ySEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP nThreadsSEXP, SEXP thetaSEXP) {
@@ -165,8 +123,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // callRRBLUP_D
-Rcpp::List callRRBLUP_D(arma::mat y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int maxIter, int nThreads, arma::vec theta);
-RcppExport SEXP _AlphaSimR_callRRBLUP_D(SEXP ySEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP maxIterSEXP, SEXP nThreadsSEXP, SEXP thetaSEXP) {
+Rcpp::List callRRBLUP_D(arma::mat y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int maxIter, int nThreads, arma::vec theta, const arma::field<arma::mat>& VuStart, const arma::mat& VeStart);
+RcppExport SEXP _AlphaSimR_callRRBLUP_D(SEXP ySEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP maxIterSEXP, SEXP nThreadsSEXP, SEXP thetaSEXP, SEXP VuStartSEXP, SEXP VeStartSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -178,7 +136,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type maxIter(maxIterSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
     Rcpp::traits::input_parameter< arma::vec >::type theta(thetaSEXP);
-    rcpp_result_gen = Rcpp::wrap(callRRBLUP_D(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta));
+    Rcpp::traits::input_parameter< const arma::field<arma::mat>& >::type VuStart(VuStartSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type VeStart(VeStartSEXP);
+    rcpp_result_gen = Rcpp::wrap(callRRBLUP_D(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -205,8 +165,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // callRRBLUP_MV
-Rcpp::List callRRBLUP_MV(arma::mat Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int maxIter, int nThreads);
-RcppExport SEXP _AlphaSimR_callRRBLUP_MV(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP maxIterSEXP, SEXP nThreadsSEXP) {
+Rcpp::List callRRBLUP_MV(arma::mat Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int maxIter, int nThreads, const arma::mat& VuStart, const arma::mat& VeStart);
+RcppExport SEXP _AlphaSimR_callRRBLUP_MV(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP maxIterSEXP, SEXP nThreadsSEXP, SEXP VuStartSEXP, SEXP VeStartSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -217,13 +177,15 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< arma::uvec >::type lociLoc(lociLocSEXP);
     Rcpp::traits::input_parameter< int >::type maxIter(maxIterSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(callRRBLUP_MV(Y, x, pop, lociPerChr, lociLoc, maxIter, nThreads));
+    Rcpp::traits::input_parameter< const arma::mat& >::type VuStart(VuStartSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type VeStart(VeStartSEXP);
+    rcpp_result_gen = Rcpp::wrap(callRRBLUP_MV(Y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, VuStart, VeStart));
     return rcpp_result_gen;
 END_RCPP
 }
 // callRRBLUP_GCA
-Rcpp::List callRRBLUP_GCA(arma::mat y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int maxIter, int nThreads, arma::vec theta);
-RcppExport SEXP _AlphaSimR_callRRBLUP_GCA(SEXP ySEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP maxIterSEXP, SEXP nThreadsSEXP, SEXP thetaSEXP) {
+Rcpp::List callRRBLUP_GCA(arma::mat y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int maxIter, int nThreads, arma::vec theta, const arma::field<arma::mat>& VuStart, const arma::mat& VeStart);
+RcppExport SEXP _AlphaSimR_callRRBLUP_GCA(SEXP ySEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP maxIterSEXP, SEXP nThreadsSEXP, SEXP thetaSEXP, SEXP VuStartSEXP, SEXP VeStartSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -235,7 +197,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type maxIter(maxIterSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
     Rcpp::traits::input_parameter< arma::vec >::type theta(thetaSEXP);
-    rcpp_result_gen = Rcpp::wrap(callRRBLUP_GCA(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta));
+    Rcpp::traits::input_parameter< const arma::field<arma::mat>& >::type VuStart(VuStartSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type VeStart(VeStartSEXP);
+    rcpp_result_gen = Rcpp::wrap(callRRBLUP_GCA(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -262,8 +226,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // callRRBLUP_SCA
-Rcpp::List callRRBLUP_SCA(arma::mat y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int maxIter, int nThreads, arma::vec theta);
-RcppExport SEXP _AlphaSimR_callRRBLUP_SCA(SEXP ySEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP maxIterSEXP, SEXP nThreadsSEXP, SEXP thetaSEXP) {
+Rcpp::List callRRBLUP_SCA(arma::mat y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, int maxIter, int nThreads, arma::vec theta, const arma::field<arma::mat>& VuStart, const arma::mat& VeStart);
+RcppExport SEXP _AlphaSimR_callRRBLUP_SCA(SEXP ySEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP maxIterSEXP, SEXP nThreadsSEXP, SEXP thetaSEXP, SEXP VuStartSEXP, SEXP VeStartSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -275,7 +239,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type maxIter(maxIterSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
     Rcpp::traits::input_parameter< arma::vec >::type theta(thetaSEXP);
-    rcpp_result_gen = Rcpp::wrap(callRRBLUP_SCA(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta));
+    Rcpp::traits::input_parameter< const arma::field<arma::mat>& >::type VuStart(VuStartSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type VeStart(VeStartSEXP);
+    rcpp_result_gen = Rcpp::wrap(callRRBLUP_SCA(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -300,38 +266,6 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
     rcpp_result_gen = Rcpp::wrap(callRRBLUP_SCA2(y, x, pop, lociPerChr, lociLoc, maxIter, Vu1, Vu2, Vu3, Ve, tol, useEM, nThreads));
     return rcpp_result_gen;
-END_RCPP
-}
-// writeASGenotypes
-void writeASGenotypes(const arma::Cube<unsigned char>& g, const arma::field<arma::uvec>& locations, const arma::uvec& allLocations, const arma::vec& snpchips, const std::vector<std::string>& names, const char missing, const std::string fname);
-RcppExport SEXP _AlphaSimR_writeASGenotypes(SEXP gSEXP, SEXP locationsSEXP, SEXP allLocationsSEXP, SEXP snpchipsSEXP, SEXP namesSEXP, SEXP missingSEXP, SEXP fnameSEXP) {
-BEGIN_RCPP
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< const arma::Cube<unsigned char>& >::type g(gSEXP);
-    Rcpp::traits::input_parameter< const arma::field<arma::uvec>& >::type locations(locationsSEXP);
-    Rcpp::traits::input_parameter< const arma::uvec& >::type allLocations(allLocationsSEXP);
-    Rcpp::traits::input_parameter< const arma::vec& >::type snpchips(snpchipsSEXP);
-    Rcpp::traits::input_parameter< const std::vector<std::string>& >::type names(namesSEXP);
-    Rcpp::traits::input_parameter< const char >::type missing(missingSEXP);
-    Rcpp::traits::input_parameter< const std::string >::type fname(fnameSEXP);
-    writeASGenotypes(g, locations, allLocations, snpchips, names, missing, fname);
-    return R_NilValue;
-END_RCPP
-}
-// writeASHaplotypes
-void writeASHaplotypes(const arma::Cube<unsigned char>& g, const arma::field<arma::uvec>& locations, const arma::uvec& allLocations, const arma::vec& snpchips, const std::vector<std::string>& names, const char missing, const std::string fname);
-RcppExport SEXP _AlphaSimR_writeASHaplotypes(SEXP gSEXP, SEXP locationsSEXP, SEXP allLocationsSEXP, SEXP snpchipsSEXP, SEXP namesSEXP, SEXP missingSEXP, SEXP fnameSEXP) {
-BEGIN_RCPP
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< const arma::Cube<unsigned char>& >::type g(gSEXP);
-    Rcpp::traits::input_parameter< const arma::field<arma::uvec>& >::type locations(locationsSEXP);
-    Rcpp::traits::input_parameter< const arma::uvec& >::type allLocations(allLocationsSEXP);
-    Rcpp::traits::input_parameter< const arma::vec& >::type snpchips(snpchipsSEXP);
-    Rcpp::traits::input_parameter< const std::vector<std::string>& >::type names(namesSEXP);
-    Rcpp::traits::input_parameter< const char >::type missing(missingSEXP);
-    Rcpp::traits::input_parameter< const std::string >::type fname(fnameSEXP);
-    writeASHaplotypes(g, locations, allLocations, snpchips, names, missing, fname);
-    return R_NilValue;
 END_RCPP
 }
 // argAltAD
@@ -402,6 +336,59 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// newGenomeTag
+int newGenomeTag();
+RcppExport SEXP _AlphaSimR_newGenomeTag() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(newGenomeTag());
+    return rcpp_result_gen;
+END_RCPP
+}
+// founderGenomes
+Rcpp::List founderGenomes(int firstHap, int nInd, int ploidy, int nChr);
+RcppExport SEXP _AlphaSimR_founderGenomes(SEXP firstHapSEXP, SEXP nIndSEXP, SEXP ploidySEXP, SEXP nChrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type firstHap(firstHapSEXP);
+    Rcpp::traits::input_parameter< int >::type nInd(nIndSEXP);
+    Rcpp::traits::input_parameter< int >::type ploidy(ploidySEXP);
+    Rcpp::traits::input_parameter< int >::type nChr(nChrSEXP);
+    rcpp_result_gen = Rcpp::wrap(founderGenomes(firstHap, nInd, ploidy, nChr));
+    return rcpp_result_gen;
+END_RCPP
+}
+// genomeHaps
+Rcpp::IntegerVector genomeHaps(const Rcpp::List& records);
+RcppExport SEXP _AlphaSimR_genomeHaps(SEXP recordsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type records(recordsSEXP);
+    rcpp_result_gen = Rcpp::wrap(genomeHaps(records));
+    return rcpp_result_gen;
+END_RCPP
+}
+// decodeGenomes
+Rcpp::List decodeGenomes(const Rcpp::List& records, int ploidy, const Rcpp::List& hapChunks, const Rcpp::IntegerVector& hapChunk, const Rcpp::IntegerVector& hapCol, const Rcpp::IntegerVector& nLoci, const Rcpp::List& bytes, int nThreads);
+RcppExport SEXP _AlphaSimR_decodeGenomes(SEXP recordsSEXP, SEXP ploidySEXP, SEXP hapChunksSEXP, SEXP hapChunkSEXP, SEXP hapColSEXP, SEXP nLociSEXP, SEXP bytesSEXP, SEXP nThreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type records(recordsSEXP);
+    Rcpp::traits::input_parameter< int >::type ploidy(ploidySEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type hapChunks(hapChunksSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type hapChunk(hapChunkSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type hapCol(hapColSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type nLoci(nLociSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type bytes(bytesSEXP);
+    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(decodeGenomes(records, ploidy, hapChunks, hapChunk, hapCol, nLoci, bytes, nThreads));
+    return rcpp_result_gen;
+END_RCPP
+}
 // getGeno
 arma::Mat<unsigned char> getGeno(const Rcpp::List& geno, const arma::Col<int>& lociPerChr, arma::uvec lociLoc, int nThreads);
 RcppExport SEXP _AlphaSimR_getGeno(SEXP genoSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP nThreadsSEXP) {
@@ -413,34 +400,6 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< arma::uvec >::type lociLoc(lociLocSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
     rcpp_result_gen = Rcpp::wrap(getGeno(geno, lociPerChr, lociLoc, nThreads));
-    return rcpp_result_gen;
-END_RCPP
-}
-// getMaternalGeno
-arma::Mat<unsigned char> getMaternalGeno(const Rcpp::List& geno, const arma::Col<int>& lociPerChr, arma::uvec lociLoc, int nThreads);
-RcppExport SEXP _AlphaSimR_getMaternalGeno(SEXP genoSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP nThreadsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< const Rcpp::List& >::type geno(genoSEXP);
-    Rcpp::traits::input_parameter< const arma::Col<int>& >::type lociPerChr(lociPerChrSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type lociLoc(lociLocSEXP);
-    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(getMaternalGeno(geno, lociPerChr, lociLoc, nThreads));
-    return rcpp_result_gen;
-END_RCPP
-}
-// getPaternalGeno
-arma::Mat<unsigned char> getPaternalGeno(const Rcpp::List& geno, const arma::Col<int>& lociPerChr, arma::uvec lociLoc, int nThreads);
-RcppExport SEXP _AlphaSimR_getPaternalGeno(SEXP genoSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP nThreadsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< const Rcpp::List& >::type geno(genoSEXP);
-    Rcpp::traits::input_parameter< const arma::Col<int>& >::type lociPerChr(lociPerChrSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type lociLoc(lociLocSEXP);
-    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(getPaternalGeno(geno, lociPerChr, lociLoc, nThreads));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -626,6 +585,34 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// composeGenomes
+Rcpp::List composeGenomes(const Rcpp::List& recHist, const Rcpp::List& mother, const Rcpp::List& father, int nThreads);
+RcppExport SEXP _AlphaSimR_composeGenomes(SEXP recHistSEXP, SEXP motherSEXP, SEXP fatherSEXP, SEXP nThreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type recHist(recHistSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type mother(motherSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type father(fatherSEXP);
+    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(composeGenomes(recHist, mother, father, nThreads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// replaceGenomeCopies
+Rcpp::List replaceGenomeCopies(const Rcpp::List& records, const Rcpp::IntegerVector& ind, const Rcpp::IntegerVector& block, const Rcpp::IntegerVector& hap);
+RcppExport SEXP _AlphaSimR_replaceGenomeCopies(SEXP recordsSEXP, SEXP indSEXP, SEXP blockSEXP, SEXP hapSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type records(recordsSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type ind(indSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type block(blockSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type hap(hapSEXP);
+    rcpp_result_gen = Rcpp::wrap(replaceGenomeCopies(records, ind, block, hap));
+    return rcpp_result_gen;
+END_RCPP
+}
 // createIbdMat
 arma::Mat<int> createIbdMat(const Rcpp::List& ibd, arma::uvec chr, arma::uvec nLoci, arma::uword ploidy, arma::uword nThreads);
 RcppExport SEXP _AlphaSimR_createIbdMat(SEXP ibdSEXP, SEXP chrSEXP, SEXP nLociSEXP, SEXP ploidySEXP, SEXP nThreadsSEXP) {
@@ -641,9 +628,23 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// sampleGapBeyondTest
+arma::vec sampleGapBeyondTest(arma::uword n, double gone, double shape, double scale);
+RcppExport SEXP _AlphaSimR_sampleGapBeyondTest(SEXP nSEXP, SEXP goneSEXP, SEXP shapeSEXP, SEXP scaleSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< arma::uword >::type n(nSEXP);
+    Rcpp::traits::input_parameter< double >::type gone(goneSEXP);
+    Rcpp::traits::input_parameter< double >::type shape(shapeSEXP);
+    Rcpp::traits::input_parameter< double >::type scale(scaleSEXP);
+    rcpp_result_gen = Rcpp::wrap(sampleGapBeyondTest(n, gone, shape, scale));
+    return rcpp_result_gen;
+END_RCPP
+}
 // cross
-Rcpp::List cross(const Rcpp::List& motherGenoList, arma::uvec mother, const Rcpp::List& fatherGenoList, arma::uvec father, const arma::field<arma::vec>& femaleMap, const arma::field<arma::vec>& maleMap, const arma::vec& femaleGenLen, const arma::vec& maleGenLen, bool trackRec, arma::uword motherPloidy, arma::uword fatherPloidy, double v, double p, const arma::vec& motherCentromere, const arma::vec& fatherCentromere, double quadProb, int nThreads);
-RcppExport SEXP _AlphaSimR_cross(SEXP motherGenoListSEXP, SEXP motherSEXP, SEXP fatherGenoListSEXP, SEXP fatherSEXP, SEXP femaleMapSEXP, SEXP maleMapSEXP, SEXP femaleGenLenSEXP, SEXP maleGenLenSEXP, SEXP trackRecSEXP, SEXP motherPloidySEXP, SEXP fatherPloidySEXP, SEXP vSEXP, SEXP pSEXP, SEXP motherCentromereSEXP, SEXP fatherCentromereSEXP, SEXP quadProbSEXP, SEXP nThreadsSEXP) {
+Rcpp::List cross(const Rcpp::List& motherGenoList, arma::uvec mother, const Rcpp::List& fatherGenoList, arma::uvec father, const arma::field<arma::vec>& femaleMap, const arma::field<arma::vec>& maleMap, const arma::vec& femaleGenLen, const arma::vec& maleGenLen, bool trackRec, arma::uword motherPloidy, arma::uword fatherPloidy, double v, double p, const arma::vec& motherCentromere, const arma::vec& fatherCentromere, double quadProb, int nThreads, int nGen);
+RcppExport SEXP _AlphaSimR_cross(SEXP motherGenoListSEXP, SEXP motherSEXP, SEXP fatherGenoListSEXP, SEXP fatherSEXP, SEXP femaleMapSEXP, SEXP maleMapSEXP, SEXP femaleGenLenSEXP, SEXP maleGenLenSEXP, SEXP trackRecSEXP, SEXP motherPloidySEXP, SEXP fatherPloidySEXP, SEXP vSEXP, SEXP pSEXP, SEXP motherCentromereSEXP, SEXP fatherCentromereSEXP, SEXP quadProbSEXP, SEXP nThreadsSEXP, SEXP nGenSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -664,7 +665,36 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const arma::vec& >::type fatherCentromere(fatherCentromereSEXP);
     Rcpp::traits::input_parameter< double >::type quadProb(quadProbSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(cross(motherGenoList, mother, fatherGenoList, father, femaleMap, maleMap, femaleGenLen, maleGenLen, trackRec, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads));
+    Rcpp::traits::input_parameter< int >::type nGen(nGenSEXP);
+    rcpp_result_gen = Rcpp::wrap(cross(motherGenoList, mother, fatherGenoList, father, femaleMap, maleMap, femaleGenLen, maleGenLen, trackRec, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads, nGen));
+    return rcpp_result_gen;
+END_RCPP
+}
+// crossHist
+Rcpp::List crossHist(arma::uword nMother, arma::uvec mother, arma::uword nFather, arma::uvec father, const arma::field<arma::vec>& femaleMap, const arma::field<arma::vec>& maleMap, const arma::vec& femaleGenLen, const arma::vec& maleGenLen, arma::uword motherPloidy, arma::uword fatherPloidy, double v, double p, const arma::vec& motherCentromere, const arma::vec& fatherCentromere, double quadProb, int nThreads, int nGen, bool trackRec);
+RcppExport SEXP _AlphaSimR_crossHist(SEXP nMotherSEXP, SEXP motherSEXP, SEXP nFatherSEXP, SEXP fatherSEXP, SEXP femaleMapSEXP, SEXP maleMapSEXP, SEXP femaleGenLenSEXP, SEXP maleGenLenSEXP, SEXP motherPloidySEXP, SEXP fatherPloidySEXP, SEXP vSEXP, SEXP pSEXP, SEXP motherCentromereSEXP, SEXP fatherCentromereSEXP, SEXP quadProbSEXP, SEXP nThreadsSEXP, SEXP nGenSEXP, SEXP trackRecSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< arma::uword >::type nMother(nMotherSEXP);
+    Rcpp::traits::input_parameter< arma::uvec >::type mother(motherSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type nFather(nFatherSEXP);
+    Rcpp::traits::input_parameter< arma::uvec >::type father(fatherSEXP);
+    Rcpp::traits::input_parameter< const arma::field<arma::vec>& >::type femaleMap(femaleMapSEXP);
+    Rcpp::traits::input_parameter< const arma::field<arma::vec>& >::type maleMap(maleMapSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type femaleGenLen(femaleGenLenSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type maleGenLen(maleGenLenSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type motherPloidy(motherPloidySEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type fatherPloidy(fatherPloidySEXP);
+    Rcpp::traits::input_parameter< double >::type v(vSEXP);
+    Rcpp::traits::input_parameter< double >::type p(pSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type motherCentromere(motherCentromereSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type fatherCentromere(fatherCentromereSEXP);
+    Rcpp::traits::input_parameter< double >::type quadProb(quadProbSEXP);
+    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
+    Rcpp::traits::input_parameter< int >::type nGen(nGenSEXP);
+    Rcpp::traits::input_parameter< bool >::type trackRec(trackRecSEXP);
+    rcpp_result_gen = Rcpp::wrap(crossHist(nMother, mother, nFather, father, femaleMap, maleMap, femaleGenLen, maleGenLen, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads, nGen, trackRec));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -686,6 +716,23 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// createDH2Hist
+Rcpp::List createDH2Hist(arma::uword parPloidy, const arma::uvec& nDH, const arma::field<arma::vec>& genMap, const arma::vec& genLen, double v, double p, int nThreads);
+RcppExport SEXP _AlphaSimR_createDH2Hist(SEXP parPloidySEXP, SEXP nDHSEXP, SEXP genMapSEXP, SEXP genLenSEXP, SEXP vSEXP, SEXP pSEXP, SEXP nThreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< arma::uword >::type parPloidy(parPloidySEXP);
+    Rcpp::traits::input_parameter< const arma::uvec& >::type nDH(nDHSEXP);
+    Rcpp::traits::input_parameter< const arma::field<arma::vec>& >::type genMap(genMapSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type genLen(genLenSEXP);
+    Rcpp::traits::input_parameter< double >::type v(vSEXP);
+    Rcpp::traits::input_parameter< double >::type p(pSEXP);
+    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(createDH2Hist(parPloidy, nDH, genMap, genLen, v, p, nThreads));
+    return rcpp_result_gen;
+END_RCPP
+}
 // createReducedGenome
 Rcpp::List createReducedGenome(const Rcpp::List& genoList, const arma::uvec& nProgeny, const arma::field<arma::vec>& genMap, const arma::vec& genLen, double v, double p, bool trackRec, arma::uword ploidy, arma::vec& centromere, double quadProb, int nThreads);
 RcppExport SEXP _AlphaSimR_createReducedGenome(SEXP genoListSEXP, SEXP nProgenySEXP, SEXP genMapSEXP, SEXP genLenSEXP, SEXP vSEXP, SEXP pSEXP, SEXP trackRecSEXP, SEXP ploidySEXP, SEXP centromereSEXP, SEXP quadProbSEXP, SEXP nThreadsSEXP) {
@@ -704,6 +751,25 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< double >::type quadProb(quadProbSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
     rcpp_result_gen = Rcpp::wrap(createReducedGenome(genoList, nProgeny, genMap, genLen, v, p, trackRec, ploidy, centromere, quadProb, nThreads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// createReducedGenomeHist
+Rcpp::List createReducedGenomeHist(const arma::uvec& nProgeny, const arma::field<arma::vec>& genMap, const arma::vec& genLen, double v, double p, arma::uword ploidy, const arma::vec& centromere, double quadProb, int nThreads);
+RcppExport SEXP _AlphaSimR_createReducedGenomeHist(SEXP nProgenySEXP, SEXP genMapSEXP, SEXP genLenSEXP, SEXP vSEXP, SEXP pSEXP, SEXP ploidySEXP, SEXP centromereSEXP, SEXP quadProbSEXP, SEXP nThreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::uvec& >::type nProgeny(nProgenySEXP);
+    Rcpp::traits::input_parameter< const arma::field<arma::vec>& >::type genMap(genMapSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type genLen(genLenSEXP);
+    Rcpp::traits::input_parameter< double >::type v(vSEXP);
+    Rcpp::traits::input_parameter< double >::type p(pSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type ploidy(ploidySEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type centromere(centromereSEXP);
+    Rcpp::traits::input_parameter< double >::type quadProb(quadProbSEXP);
+    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(createReducedGenomeHist(nProgeny, genMap, genLen, v, p, ploidy, centromere, quadProb, nThreads));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -730,6 +796,18 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// subsetGeno
+Rcpp::List subsetGeno(const Rcpp::List& geno, const Rcpp::IntegerVector& ind);
+RcppExport SEXP _AlphaSimR_subsetGeno(SEXP genoSEXP, SEXP indSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type geno(genoSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type ind(indSEXP);
+    rcpp_result_gen = Rcpp::wrap(subsetGeno(geno, ind));
+    return rcpp_result_gen;
+END_RCPP
+}
 // mergeMultGeno
 Rcpp::List mergeMultGeno(Rcpp::List& popList, arma::uvec nInd, arma::uvec nBin, arma::uword ploidy);
 RcppExport SEXP _AlphaSimR_mergeMultGeno(SEXP popListSEXP, SEXP nIndSEXP, SEXP nBinSEXP, SEXP ploidySEXP) {
@@ -741,19 +819,6 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< arma::uvec >::type nBin(nBinSEXP);
     Rcpp::traits::input_parameter< arma::uword >::type ploidy(ploidySEXP);
     rcpp_result_gen = Rcpp::wrap(mergeMultGeno(popList, nInd, nBin, ploidy));
-    return rcpp_result_gen;
-END_RCPP
-}
-// mergeMultIntMat
-arma::Mat<int> mergeMultIntMat(const arma::field<arma::Mat<int> >& X, arma::uvec nRow, arma::uword nCol);
-RcppExport SEXP _AlphaSimR_mergeMultIntMat(SEXP XSEXP, SEXP nRowSEXP, SEXP nColSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< const arma::field<arma::Mat<int> >& >::type X(XSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type nRow(nRowSEXP);
-    Rcpp::traits::input_parameter< arma::uword >::type nCol(nColSEXP);
-    rcpp_result_gen = Rcpp::wrap(mergeMultIntMat(X, nRow, nCol));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -814,9 +879,9 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// callFastRRBLUP_D
-Rcpp::List callFastRRBLUP_D(const arma::mat& Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, const arma::field<arma::mat>& Vu, const arma::mat& Ve, arma::uword maxIter, bool estVarComp, arma::uvec subset, int nThreads);
-RcppExport SEXP _AlphaSimR_callFastRRBLUP_D(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuSEXP, SEXP VeSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP subsetSEXP, SEXP nThreadsSEXP) {
+// callFastRRBLUP
+Rcpp::List callFastRRBLUP(const arma::mat& Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, const arma::field<arma::mat>& Vu, const arma::mat& Ve, arma::uword maxIter, bool estVarComp, bool startGiven, arma::uword nPrecond, arma::uword maxRank, const arma::vec& remlControl, int nThreads);
+RcppExport SEXP _AlphaSimR_callFastRRBLUP(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuSEXP, SEXP VeSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP startGivenSEXP, SEXP nPrecondSEXP, SEXP maxRankSEXP, SEXP remlControlSEXP, SEXP nThreadsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -829,15 +894,42 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const arma::mat& >::type Ve(VeSEXP);
     Rcpp::traits::input_parameter< arma::uword >::type maxIter(maxIterSEXP);
     Rcpp::traits::input_parameter< bool >::type estVarComp(estVarCompSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type subset(subsetSEXP);
+    Rcpp::traits::input_parameter< bool >::type startGiven(startGivenSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type nPrecond(nPrecondSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type maxRank(maxRankSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type remlControl(remlControlSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP_D(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads));
+    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// callFastRRBLUP_D
+Rcpp::List callFastRRBLUP_D(const arma::mat& Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, const arma::field<arma::mat>& Vu, const arma::mat& Ve, arma::uword maxIter, bool estVarComp, bool startGiven, arma::uword nPrecond, arma::uword maxRank, const arma::vec& remlControl, int nThreads);
+RcppExport SEXP _AlphaSimR_callFastRRBLUP_D(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuSEXP, SEXP VeSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP startGivenSEXP, SEXP nPrecondSEXP, SEXP maxRankSEXP, SEXP remlControlSEXP, SEXP nThreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type Y(YSEXP);
+    Rcpp::traits::input_parameter< arma::uvec >::type x(xSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::S4& >::type pop(popSEXP);
+    Rcpp::traits::input_parameter< arma::Col<int>& >::type lociPerChr(lociPerChrSEXP);
+    Rcpp::traits::input_parameter< arma::uvec >::type lociLoc(lociLocSEXP);
+    Rcpp::traits::input_parameter< const arma::field<arma::mat>& >::type Vu(VuSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Ve(VeSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type maxIter(maxIterSEXP);
+    Rcpp::traits::input_parameter< bool >::type estVarComp(estVarCompSEXP);
+    Rcpp::traits::input_parameter< bool >::type startGiven(startGivenSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type nPrecond(nPrecondSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type maxRank(maxRankSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type remlControl(remlControlSEXP);
+    Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP_D(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads));
     return rcpp_result_gen;
 END_RCPP
 }
 // callFastRRBLUP_GCA
-Rcpp::List callFastRRBLUP_GCA(const arma::mat& Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, const arma::field<arma::mat>& Vu, const arma::mat& Ve, arma::uword maxIter, bool estVarComp, arma::uvec subset, int nThreads);
-RcppExport SEXP _AlphaSimR_callFastRRBLUP_GCA(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuSEXP, SEXP VeSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP subsetSEXP, SEXP nThreadsSEXP) {
+Rcpp::List callFastRRBLUP_GCA(const arma::mat& Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, const arma::field<arma::mat>& Vu, const arma::mat& Ve, arma::uword maxIter, bool estVarComp, bool startGiven, arma::uword nPrecond, arma::uword maxRank, const arma::vec& remlControl, int nThreads);
+RcppExport SEXP _AlphaSimR_callFastRRBLUP_GCA(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuSEXP, SEXP VeSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP startGivenSEXP, SEXP nPrecondSEXP, SEXP maxRankSEXP, SEXP remlControlSEXP, SEXP nThreadsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -850,15 +942,18 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const arma::mat& >::type Ve(VeSEXP);
     Rcpp::traits::input_parameter< arma::uword >::type maxIter(maxIterSEXP);
     Rcpp::traits::input_parameter< bool >::type estVarComp(estVarCompSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type subset(subsetSEXP);
+    Rcpp::traits::input_parameter< bool >::type startGiven(startGivenSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type nPrecond(nPrecondSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type maxRank(maxRankSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type remlControl(remlControlSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP_GCA(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads));
+    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP_GCA(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads));
     return rcpp_result_gen;
 END_RCPP
 }
 // callFastRRBLUP_SCA
-Rcpp::List callFastRRBLUP_SCA(const arma::mat& Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, const arma::field<arma::mat>& Vu, const arma::mat& Ve, arma::uword maxIter, bool estVarComp, arma::uvec subset, int nThreads);
-RcppExport SEXP _AlphaSimR_callFastRRBLUP_SCA(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuSEXP, SEXP VeSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP subsetSEXP, SEXP nThreadsSEXP) {
+Rcpp::List callFastRRBLUP_SCA(const arma::mat& Y, arma::uvec x, const Rcpp::S4& pop, arma::Col<int>& lociPerChr, arma::uvec lociLoc, const arma::field<arma::mat>& Vu, const arma::mat& Ve, arma::uword maxIter, bool estVarComp, bool startGiven, arma::uword nPrecond, arma::uword maxRank, const arma::vec& remlControl, int nThreads);
+RcppExport SEXP _AlphaSimR_callFastRRBLUP_SCA(SEXP YSEXP, SEXP xSEXP, SEXP popSEXP, SEXP lociPerChrSEXP, SEXP lociLocSEXP, SEXP VuSEXP, SEXP VeSEXP, SEXP maxIterSEXP, SEXP estVarCompSEXP, SEXP startGivenSEXP, SEXP nPrecondSEXP, SEXP maxRankSEXP, SEXP remlControlSEXP, SEXP nThreadsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -871,9 +966,12 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const arma::mat& >::type Ve(VeSEXP);
     Rcpp::traits::input_parameter< arma::uword >::type maxIter(maxIterSEXP);
     Rcpp::traits::input_parameter< bool >::type estVarComp(estVarCompSEXP);
-    Rcpp::traits::input_parameter< arma::uvec >::type subset(subsetSEXP);
+    Rcpp::traits::input_parameter< bool >::type startGiven(startGivenSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type nPrecond(nPrecondSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type maxRank(maxRankSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type remlControl(remlControlSEXP);
     Rcpp::traits::input_parameter< int >::type nThreads(nThreadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP_SCA(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads));
+    rcpp_result_gen = Rcpp::wrap(callFastRRBLUP_SCA(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -896,8 +994,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // solveRRBLUPMK
-Rcpp::List solveRRBLUPMK(const arma::mat& y, const arma::mat& X, const arma::field<arma::mat>& Mlist, int maxIter);
-RcppExport SEXP _AlphaSimR_solveRRBLUPMK(SEXP ySEXP, SEXP XSEXP, SEXP MlistSEXP, SEXP maxIterSEXP) {
+Rcpp::List solveRRBLUPMK(const arma::mat& y, const arma::mat& X, const arma::field<arma::mat>& Mlist, int maxIter, Rcpp::Nullable<Rcpp::NumericVector> Vu, Rcpp::Nullable<Rcpp::NumericVector> Ve);
+RcppExport SEXP _AlphaSimR_solveRRBLUPMK(SEXP ySEXP, SEXP XSEXP, SEXP MlistSEXP, SEXP maxIterSEXP, SEXP VuSEXP, SEXP VeSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -905,7 +1003,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
     Rcpp::traits::input_parameter< const arma::field<arma::mat>& >::type Mlist(MlistSEXP);
     Rcpp::traits::input_parameter< int >::type maxIter(maxIterSEXP);
-    rcpp_result_gen = Rcpp::wrap(solveRRBLUPMK(y, X, Mlist, maxIter));
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericVector> >::type Vu(VuSEXP);
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericVector> >::type Ve(VeSEXP);
+    rcpp_result_gen = Rcpp::wrap(solveRRBLUPMK(y, X, Mlist, maxIter, Vu, Ve));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1088,6 +1188,20 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// rngDiagnosticsSampleGamma
+arma::vec rngDiagnosticsSampleGamma(double shape, double scale, arma::uword reps, uint64_t seed);
+RcppExport SEXP _AlphaSimR_rngDiagnosticsSampleGamma(SEXP shapeSEXP, SEXP scaleSEXP, SEXP repsSEXP, SEXP seedSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< double >::type shape(shapeSEXP);
+    Rcpp::traits::input_parameter< double >::type scale(scaleSEXP);
+    Rcpp::traits::input_parameter< arma::uword >::type reps(repsSEXP);
+    Rcpp::traits::input_parameter< uint64_t >::type seed(seedSEXP);
+    rcpp_result_gen = Rcpp::wrap(rngDiagnosticsSampleGamma(shape, scale, reps, seed));
+    return rcpp_result_gen;
+END_RCPP
+}
 // segSitesTreeMoments
 Rcpp::NumericVector segSitesTreeMoments(int n, Rcpp::NumericVector sizes, Rcpp::NumericVector times, double tolerance);
 RcppExport SEXP _AlphaSimR_segSitesTreeMoments(SEXP nSEXP, SEXP sizesSEXP, SEXP timesSEXP, SEXP toleranceSEXP) {
@@ -1123,27 +1237,25 @@ static const R_CallMethodDef CallEntries[] = {
     {"_AlphaSimR_solveRRBLUP_EM", (DL_FUNC) &_AlphaSimR_solveRRBLUP_EM, 8},
     {"_AlphaSimR_solveRRBLUP_EM2", (DL_FUNC) &_AlphaSimR_solveRRBLUP_EM2, 10},
     {"_AlphaSimR_solveRRBLUP_EM3", (DL_FUNC) &_AlphaSimR_solveRRBLUP_EM3, 12},
-    {"_AlphaSimR_callFastRRBLUP", (DL_FUNC) &_AlphaSimR_callFastRRBLUP, 11},
-    {"_AlphaSimR_callFastRRBLUP_MV", (DL_FUNC) &_AlphaSimR_callFastRRBLUP_MV, 11},
     {"_AlphaSimR_callRRBLUP", (DL_FUNC) &_AlphaSimR_callRRBLUP, 7},
     {"_AlphaSimR_callRRBLUP2", (DL_FUNC) &_AlphaSimR_callRRBLUP2, 11},
-    {"_AlphaSimR_callRRBLUP_D", (DL_FUNC) &_AlphaSimR_callRRBLUP_D, 8},
+    {"_AlphaSimR_callRRBLUP_D", (DL_FUNC) &_AlphaSimR_callRRBLUP_D, 10},
     {"_AlphaSimR_callRRBLUP_D2", (DL_FUNC) &_AlphaSimR_callRRBLUP_D2, 12},
-    {"_AlphaSimR_callRRBLUP_MV", (DL_FUNC) &_AlphaSimR_callRRBLUP_MV, 7},
-    {"_AlphaSimR_callRRBLUP_GCA", (DL_FUNC) &_AlphaSimR_callRRBLUP_GCA, 8},
+    {"_AlphaSimR_callRRBLUP_MV", (DL_FUNC) &_AlphaSimR_callRRBLUP_MV, 9},
+    {"_AlphaSimR_callRRBLUP_GCA", (DL_FUNC) &_AlphaSimR_callRRBLUP_GCA, 10},
     {"_AlphaSimR_callRRBLUP_GCA2", (DL_FUNC) &_AlphaSimR_callRRBLUP_GCA2, 12},
-    {"_AlphaSimR_callRRBLUP_SCA", (DL_FUNC) &_AlphaSimR_callRRBLUP_SCA, 8},
+    {"_AlphaSimR_callRRBLUP_SCA", (DL_FUNC) &_AlphaSimR_callRRBLUP_SCA, 10},
     {"_AlphaSimR_callRRBLUP_SCA2", (DL_FUNC) &_AlphaSimR_callRRBLUP_SCA2, 13},
-    {"_AlphaSimR_writeASGenotypes", (DL_FUNC) &_AlphaSimR_writeASGenotypes, 7},
-    {"_AlphaSimR_writeASHaplotypes", (DL_FUNC) &_AlphaSimR_writeASHaplotypes, 7},
     {"_AlphaSimR_argAltAD", (DL_FUNC) &_AlphaSimR_argAltAD, 7},
     {"_AlphaSimR_objAltAD", (DL_FUNC) &_AlphaSimR_objAltAD, 2},
     {"_AlphaSimR_finAltAD", (DL_FUNC) &_AlphaSimR_finAltAD, 2},
     {"_AlphaSimR_calcGenParam", (DL_FUNC) &_AlphaSimR_calcGenParam, 3},
     {"_AlphaSimR_calcGenParamMulti", (DL_FUNC) &_AlphaSimR_calcGenParamMulti, 4},
+    {"_AlphaSimR_newGenomeTag", (DL_FUNC) &_AlphaSimR_newGenomeTag, 0},
+    {"_AlphaSimR_founderGenomes", (DL_FUNC) &_AlphaSimR_founderGenomes, 4},
+    {"_AlphaSimR_genomeHaps", (DL_FUNC) &_AlphaSimR_genomeHaps, 1},
+    {"_AlphaSimR_decodeGenomes", (DL_FUNC) &_AlphaSimR_decodeGenomes, 8},
     {"_AlphaSimR_getGeno", (DL_FUNC) &_AlphaSimR_getGeno, 4},
-    {"_AlphaSimR_getMaternalGeno", (DL_FUNC) &_AlphaSimR_getMaternalGeno, 4},
-    {"_AlphaSimR_getPaternalGeno", (DL_FUNC) &_AlphaSimR_getPaternalGeno, 4},
     {"_AlphaSimR_getHaplo", (DL_FUNC) &_AlphaSimR_getHaplo, 4},
     {"_AlphaSimR_getOneHaplo", (DL_FUNC) &_AlphaSimR_getOneHaplo, 5},
     {"_AlphaSimR_setHaplo", (DL_FUNC) &_AlphaSimR_setHaplo, 5},
@@ -1157,24 +1269,31 @@ static const R_CallMethodDef CallEntries[] = {
     {"_AlphaSimR_packHist", (DL_FUNC) &_AlphaSimR_packHist, 1},
     {"_AlphaSimR_unpackHist", (DL_FUNC) &_AlphaSimR_unpackHist, 1},
     {"_AlphaSimR_computeIbd", (DL_FUNC) &_AlphaSimR_computeIbd, 7},
+    {"_AlphaSimR_composeGenomes", (DL_FUNC) &_AlphaSimR_composeGenomes, 4},
+    {"_AlphaSimR_replaceGenomeCopies", (DL_FUNC) &_AlphaSimR_replaceGenomeCopies, 4},
     {"_AlphaSimR_createIbdMat", (DL_FUNC) &_AlphaSimR_createIbdMat, 5},
-    {"_AlphaSimR_cross", (DL_FUNC) &_AlphaSimR_cross, 17},
+    {"_AlphaSimR_sampleGapBeyondTest", (DL_FUNC) &_AlphaSimR_sampleGapBeyondTest, 4},
+    {"_AlphaSimR_cross", (DL_FUNC) &_AlphaSimR_cross, 18},
+    {"_AlphaSimR_crossHist", (DL_FUNC) &_AlphaSimR_crossHist, 18},
     {"_AlphaSimR_createDH2", (DL_FUNC) &_AlphaSimR_createDH2, 8},
+    {"_AlphaSimR_createDH2Hist", (DL_FUNC) &_AlphaSimR_createDH2Hist, 7},
     {"_AlphaSimR_createReducedGenome", (DL_FUNC) &_AlphaSimR_createReducedGenome, 11},
+    {"_AlphaSimR_createReducedGenomeHist", (DL_FUNC) &_AlphaSimR_createReducedGenomeHist, 9},
     {"_AlphaSimR_popVarCpp", (DL_FUNC) &_AlphaSimR_popVarCpp, 1},
     {"_AlphaSimR_mergeGeno", (DL_FUNC) &_AlphaSimR_mergeGeno, 2},
+    {"_AlphaSimR_subsetGeno", (DL_FUNC) &_AlphaSimR_subsetGeno, 2},
     {"_AlphaSimR_mergeMultGeno", (DL_FUNC) &_AlphaSimR_mergeMultGeno, 4},
-    {"_AlphaSimR_mergeMultIntMat", (DL_FUNC) &_AlphaSimR_mergeMultIntMat, 3},
     {"_AlphaSimR_sampAllComb", (DL_FUNC) &_AlphaSimR_sampAllComb, 3},
     {"_AlphaSimR_sampHalfDialComb", (DL_FUNC) &_AlphaSimR_sampHalfDialComb, 2},
     {"_AlphaSimR_calcCoef", (DL_FUNC) &_AlphaSimR_calcCoef, 2},
     {"_AlphaSimR_isOpenMPAvailable", (DL_FUNC) &_AlphaSimR_isOpenMPAvailable, 0},
     {"_AlphaSimR_getNumThreads", (DL_FUNC) &_AlphaSimR_getNumThreads, 0},
-    {"_AlphaSimR_callFastRRBLUP_D", (DL_FUNC) &_AlphaSimR_callFastRRBLUP_D, 11},
-    {"_AlphaSimR_callFastRRBLUP_GCA", (DL_FUNC) &_AlphaSimR_callFastRRBLUP_GCA, 11},
-    {"_AlphaSimR_callFastRRBLUP_SCA", (DL_FUNC) &_AlphaSimR_callFastRRBLUP_SCA, 11},
+    {"_AlphaSimR_callFastRRBLUP", (DL_FUNC) &_AlphaSimR_callFastRRBLUP, 14},
+    {"_AlphaSimR_callFastRRBLUP_D", (DL_FUNC) &_AlphaSimR_callFastRRBLUP_D, 14},
+    {"_AlphaSimR_callFastRRBLUP_GCA", (DL_FUNC) &_AlphaSimR_callFastRRBLUP_GCA, 14},
+    {"_AlphaSimR_callFastRRBLUP_SCA", (DL_FUNC) &_AlphaSimR_callFastRRBLUP_SCA, 14},
     {"_AlphaSimR_solveMultiKernel", (DL_FUNC) &_AlphaSimR_solveMultiKernel, 8},
-    {"_AlphaSimR_solveRRBLUPMK", (DL_FUNC) &_AlphaSimR_solveRRBLUPMK, 4},
+    {"_AlphaSimR_solveRRBLUPMK", (DL_FUNC) &_AlphaSimR_solveRRBLUPMK, 6},
     {"_AlphaSimR_solveMKM", (DL_FUNC) &_AlphaSimR_solveMKM, 6},
     {"_AlphaSimR_solveRRBLUPMV", (DL_FUNC) &_AlphaSimR_solveRRBLUPMV, 5},
     {"_AlphaSimR_solveMVM", (DL_FUNC) &_AlphaSimR_solveMVM, 6},
@@ -1187,6 +1306,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_AlphaSimR_calcPedMME", (DL_FUNC) &_AlphaSimR_calcPedMME, 8},
     {"_AlphaSimR_rngDiagnosticsSampleInt", (DL_FUNC) &_AlphaSimR_rngDiagnosticsSampleInt, 4},
     {"_AlphaSimR_rngDiagnosticsSamplePoisson", (DL_FUNC) &_AlphaSimR_rngDiagnosticsSamplePoisson, 3},
+    {"_AlphaSimR_rngDiagnosticsSampleGamma", (DL_FUNC) &_AlphaSimR_rngDiagnosticsSampleGamma, 4},
     {"_AlphaSimR_segSitesTreeMoments", (DL_FUNC) &_AlphaSimR_segSitesTreeMoments, 4},
     {"_AlphaSimR_MaCS", (DL_FUNC) &_AlphaSimR_MaCS, 6},
     {NULL, NULL, 0}

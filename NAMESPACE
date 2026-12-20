@@ -19,12 +19,15 @@ export(attrition)
 export(bv)
 export(cChr)
 export(calcGCA)
+export(calcPopSummary)
 export(calcPopValue)
 export(dd)
+export(densifyPop)
 export(doubleGenome)
 export(ebv)
 export(editGenome)
 export(editGenomeTopQtl)
+export(fastRRBLUP)
 export(flattenMultiPop)
 export(genParam)
 export(genicVarA)
@@ -81,12 +84,16 @@ export(pheno)
 export(popVar)
 export(predictSegSitesMoments)
 export(pullIbdHaplo)
+export(pullMarkerAf)
 export(pullMarkerGeno)
 export(pullMarkerHaplo)
+export(pullQtlAf)
 export(pullQtlGeno)
 export(pullQtlHaplo)
+export(pullSegSiteAf)
 export(pullSegSiteGeno)
 export(pullSegSiteHaplo)
+export(pullSnpAf)
 export(pullSnpGeno)
 export(pullSnpHaplo)
 export(quickHaplo)
@@ -102,7 +109,8 @@ export(selInt)
 export(selectCross)
 export(selectFam)
 export(selectInd)
-export(selectOCS)
+export(selectMultiPop)
+export(selectOC)
 export(selectOP)
 export(selectPop)
 export(selectWithinFam)
@@ -160,6 +168,7 @@ import(Rcpp)
 importFrom(R6,R6Class)
 importFrom(Rdpack,reprompt)
 importFrom(methods,
+  "slot<-",
   .hasSlot,
   classLabel,
   is,
@@ -171,6 +180,7 @@ importFrom(methods,
 importFrom(stats,
   aggregate,
   coef,
+  contr.sum,
   cov2cor,
   dnorm,
   integrate,

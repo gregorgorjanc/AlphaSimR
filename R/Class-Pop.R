@@ -1,5 +1,3 @@
-# fmt: skip file
-
 # RawPop -----------------------------------------------------------------------
 
 #' @title Raw Population
@@ -28,8 +26,88 @@ setClass("RawPop",
                  nLoci="integer",
                  geno="list"))
 
-setValidity("RawPop",function(object){
+# Genome keys ------------------------------------------------------------------
+
+# When a SimParam's genoStorage is "founder", a population's geno slot holds
+# a GenomeKeys object in place of genotypes: for each individual, the key of
+# its genome in the SimParam's store and the tag of the batch that made the
+# key (see newGenomeTag in src/genomeStore.cpp). It is a list, so it fits
+# the slot, but not a list of chromosomes, so code that expects genotypes
+# fails on it rather than reading something else as genotypes. The class has
+# to be registered with its parent for S4 to accept it in a slot of class
+# "list".
+setOldClass(c("GenomeKeys", "list"))
+
+# Builds a GenomeKeys object
+.genomeKeys = function(key, tag){
+  structure(list(key=as.integer(key), tag=as.integer(tag)),
+            class=c("GenomeKeys", "list"))
+}
+
+# Is a geno list a GenomeKeys object?
+.isGenomeKeys = function(geno){
+  inherits(geno, "GenomeKeys")
+}
+
+# Joins GenomeKeys objects in order
+.mergeGenomeKeys = function(keyList){
+  .genomeKeys(unlist(lapply(keyList, `[[`, "key"), use.names=FALSE),
+              unlist(lapply(keyList, `[[`, "tag"), use.names=FALSE))
+}
+
+# Collects the genome keys of populations, given in a list that may also
+# hold MultiPops, lists of populations and GenomeKeys objects, into one
+# GenomeKeys object without repeats. Used by SimParam$pruneGenomes. A
+# repeat is the same key with the same tag: the same key with another tag
+# comes from another SimParam, and has to be kept for the SimParam's check
+# to refuse it.
+.collectGenomeKeys = function(x){
+  keyList = list()
+  addKeys = function(y){
+    if(is.null(y)){
+      # Nothing to add
+    }else if(.isGenomeKeys(y)){
+      keyList[[length(keyList)+1L]] <<- y
+    }else if(is(y, "MultiPop")){
+      lapply(y@pops, addKeys)
+    }else if(is(y, "Pop")){
+      if(!.isGenomeKeys(y@geno)){
+        stop("a population holds its own genotypes, so it is not one ",
+             "made with genoStorage = \"founder\"", call.=FALSE)
+      }
+      keyList[[length(keyList)+1L]] <<- y@geno
+    }else if(is.list(y)){
+      lapply(y, addKeys)
+    }else{
+      stop("expected populations, but got an object of class ",
+           class(y)[1L], call.=FALSE)
+    }
+    invisible(NULL)
+  }
+  addKeys(x)
+  keys = .mergeGenomeKeys(keyList)
+  take = !duplicated(cbind(keys$key, keys$tag))
+  .genomeKeys(keys$key[take], keys$tag[take])
+}
+
+validRawPop = function(object){
   errors = character()
+  if(.isGenomeKeys(object@geno)){
+    # Only a Pop holds genome keys. That cannot be checked here, because
+    # validObject runs this method on the object coerced to a RawPop.
+    if(object@nChr!=length(object@nLoci)){
+      errors = c(errors,"nChr!=length(nLoci)")
+    }
+    if(length(object@geno$key)!=object@nInd ||
+       length(object@geno$tag)!=object@nInd){
+      errors = c(errors,"nInd does not match the number of genome keys")
+    }
+    if(length(errors)==0){
+      return(TRUE)
+    }else{
+      return(errors)
+    }
+  }
   if(object@nChr!=length(object@geno)){
     errors = c(errors,"nChr!=length(geno)")
   }
@@ -60,7 +138,30 @@ setValidity("RawPop",function(object){
   }else{
     return(errors)
   }
-})
+}
+
+setValidity("RawPop", validRawPop)
+
+# Builds a RawPop or a Pop from its slots, as new() does and with the same
+# checks, but much faster. new() spends most of its time in the machinery of
+# validObject, finding the checks of each class and converting the object to
+# each, rather than in the checks themselves. That took most of the time of
+# making a few individuals, as code that loops over families does.
+.buildPop = function(Class, ...){
+  object = new(Class)
+  slots = list(...)
+  for(i in names(slots)){
+    # Checks the class of the slot's value
+    slot(object, i) = slots[[i]]
+  }
+  isValid = isTRUE(validRawPop(object)) &&
+    (Class=="RawPop" || isTRUE(validPop(object)))
+  if(!isValid){
+    # Gives the error that new() would
+    validObject(object)
+  }
+  return(object)
+}
 
 # The [ and [<- methods of the population classes carry an explicit alias
 # in the short form, such as [,RawPop-method. Matrix defines [ methods over
@@ -77,9 +178,7 @@ setMethod("[",
             if(any(abs(i)>x@nInd)){
               stop("Trying to select invalid individuals")
             }
-            for(chr in seq_len(x@nChr)){
-              x@geno[[chr]] = x@geno[[chr]][,,i,drop=FALSE]
-            }
+            x@geno = .subsetGeno(x@geno, i)
             x@nInd = dim(x@geno[[1]])[3]
             return(x)
           }
@@ -216,9 +315,7 @@ setMethod("[",
             if(any(abs(i)>x@nInd)){
               stop("Trying to select invalid individuals")
             }
-            for(chr in seq_len(x@nChr)){
-              x@geno[[chr]] = x@geno[[chr]][,,i,drop=FALSE]
-            }
+            x@geno = .subsetGeno(x@geno, i)
             x@nInd = dim(x@geno[[1]])[3]
             return(x)
           }
@@ -350,18 +447,13 @@ setMethod("[",
             # A NamedMapPop carries IDs, so it is subset by ID in the same
             # way as a Pop. A MapPop has no IDs and stays index only.
             if(is.character(i)){
-              i = match(i, x@id)
-              if(any(is.na(i))){
-                stop("Trying to select invalid individuals")
-              }
+              i = .matchId(i, x@id)
             }else{
               if(any(abs(i)>x@nInd)){
                 stop("Trying to select invalid individuals")
               }
             }
-            for(chr in seq_len(x@nChr)){
-              x@geno[[chr]] = x@geno[[chr]][,,i,drop=FALSE]
-            }
+            x@geno = .subsetGeno(x@geno, i)
             x@nInd = dim(x@geno[[1]])[3]
             x@id = x@id[i]
             x@mother = x@mother[i]
@@ -415,7 +507,12 @@ setMethod("c",
 #' @description
 #' Merges the chromosomes of multiple \code{\link{MapPop-class}} or
 #' \code{\link{NamedMapPop-class}} objects.
-#' Each MapPop must have the same number of chromosomes
+#' Each MapPop must have the same number of individuals and the same
+#' ploidy. If two
+#' chromosomes have the same name, the chromosomes are renamed with their
+#' numbers in the result, and if two loci have the same name, every locus
+#' is renamed with its chromosome's name and its position on it, as in
+#' "2_15".
 #'
 #' @param ... \code{\link{MapPop-class}} or \code{\link{NamedMapPop-class}}
 #' objects to be combined
@@ -455,6 +552,19 @@ cChr = function(...){
         x@nLoci = c(x@nLoci,y@nLoci)
         x@inbred = x@inbred & y@inbred
       }
+    }
+  }
+  # Chromosomes and loci are found by name, as in addSnpChipByName and
+  # importTrait, so the names have to stay unique. Populations made apart,
+  # such as two from quickHaplo, all start their numbering at 1.
+  if(anyDuplicated(names(x@genMap))){
+    names(x@genMap) = as.character(seq_len(x@nChr))
+  }
+  lociNames = unlist(lapply(x@genMap, names), use.names=FALSE)
+  if(anyDuplicated(lociNames)){
+    for(i in seq_len(x@nChr)){
+      names(x@genMap[[i]]) = paste(names(x@genMap)[i],
+                                   seq_along(x@genMap[[i]]), sep="_")
     }
   }
   return(x)
@@ -534,9 +644,9 @@ setClass("Pop",
 # Checks the shape of a population: that the slots agree with each other on
 # how many individuals and how many traits there are. None of these costs
 # grow with the number of individuals, so they are cheap enough to run every
-# time a population is built, which R does through new(). The checks that do
-# grow with the population are in validPopContent below.
-setValidity("Pop",function(object){
+# time a population is built, by new() or .buildPop. The checks that do grow
+# with the population are in validPopContent below.
+validPop = function(object){
   errors = character()
   if(object@nInd!=length(object@sex)){
     errors = c(errors,"nInd!=length(sex)")
@@ -579,6 +689,10 @@ setValidity("Pop",function(object){
   }
   if(object@nTraits!=length(object@gxe)){
     errors = c(errors,"nTraits!=length(gxe)")
+  }else if(any(vapply(object@gxe,
+                      function(x) !is.null(x) && length(x)!=object@nInd,
+                      logical(1)))){
+    errors = c(errors,"nInd!=length(gxe[[i]]) for a GxE trait")
   }
   if(object@nInd!=length(object@fixEff)){
     errors = c(errors,"nInd!=length(fixEff)")
@@ -599,7 +713,9 @@ setValidity("Pop",function(object){
   }else{
     return(errors)
   }
-})
+}
+
+setValidity("Pop", validPop)
 
 # Checks the contents of a population rather than its shape, which at present
 # means the identifiers. Reading every name costs time in proportion to the
@@ -634,13 +750,7 @@ setMethod("[",
           signature(x = "Pop"),
           function(x, i){
             if(is.character(i)){
-              i = match(i, x@id)
-              if(any(is.na(i))){
-                stop("Trying to select invalid individuals")
-              }
-              if(any(is.null(i))){
-                stop("Not valid ids")
-              }
+              i = .matchId(i, x@id)
             }else{
               if(any(abs(i)>x@nInd)){
                 stop("Trying to select invalid individuals")
@@ -672,8 +782,10 @@ setMethod("[",
                 }
               }
             }
-            for(chr in seq_len(x@nChr)){
-              x@geno[[chr]] = x@geno[[chr]][,,i,drop=FALSE]
+            if(.isGenomeKeys(x@geno)){
+              x@geno = .genomeKeys(x@geno$key[i], x@geno$tag[i])
+            }else{
+              x@geno = .subsetGeno(x@geno, i)
             }
             return(x)
           }
@@ -780,11 +892,7 @@ setMethod("length",
 #' @export
 newPop = function(rawPop,ploidy=NULL,simParam=NULL,nThreads=NULL,...){
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   if(missing(rawPop) && !is.null(ploidy)){
     return(newEmptyPop(ploidy=ploidy, simParam=simParam))
   }
@@ -828,11 +936,7 @@ newPop = function(rawPop,ploidy=NULL,simParam=NULL,nThreads=NULL,...){
                    femaleParentPop=NULL, maleParentPop=NULL,
                    hist=NULL, simParam=NULL, nThreads=NULL,...){
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
 
   if(!all(lengths(simParam$genMap)==rawPop@nLoci)){
     stop("Number of loci in rawPop does not match the genetic map in simParam")
@@ -909,7 +1013,13 @@ newPop = function(rawPop,ploidy=NULL,simParam=NULL,nThreads=NULL,...){
   pheno = gv
 
   if(simParam$nTraits>=1){
-    tmp = getGvIndex(rawPop, simParam$traits, simParam$activeQtl, 
+    # Genetic values are read from the QTL, which are decoded first if the
+    # new individuals are stored by founder haplotype. The traits are
+    # renumbered along with the active QTL, because traits with separate
+    # male and female effects read their own loci.
+    gvRead = .decodedPop(rawPop, c(list(simParam$activeQtl), simParam$traits),
+                         simParam, nThreads)
+    tmp = getGvIndex(gvRead$pop, gvRead$maps[-1L], gvRead$maps[[1L]],
                      simParam$qtlIndex, simParam$nTraits, nThreads)
 
     gv = tmp[[1]]
@@ -926,13 +1036,21 @@ newPop = function(rawPop,ploidy=NULL,simParam=NULL,nThreads=NULL,...){
     }
   }
 
-  output = new("Pop",
+  geno = rawPop@geno
+  if(.isFounderStorage(simParam) && !.isGenomeKeys(geno)){
+    # Genotypes given directly, as from a MapPop, are those of new
+    # founders. They go to the SimParam's store, after the genetic values
+    # have been read from them above, and the population keeps their keys.
+    geno = simParam$addFounderGenomes(geno)
+  }
+
+  output = .buildPop("Pop",
                nInd=rawPop@nInd,
                nChr=rawPop@nChr,
                ploidy=rawPop@ploidy,
                nLoci=rawPop@nLoci,
                sex=sex,
-               geno=rawPop@geno,
+               geno=geno,
                id=id,
                iid=iid,
                mother=mother,
@@ -1006,11 +1124,7 @@ newPop = function(rawPop,ploidy=NULL,simParam=NULL,nThreads=NULL,...){
 #' @export
 resetPop = function(pop,simParam=NULL,nThreads=NULL){
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   pop@nTraits = simParam$nTraits
 
   # The number of traits may have changed since this population was built,
@@ -1036,7 +1150,10 @@ resetPop = function(pop,simParam=NULL,nThreads=NULL){
   # in the last few bits from the one chosen for a trait on its own, so going
   # trait by trait through getGv would not reproduce the values newPop gives.
   if(simParam$nTraits>=1){
-    tmp = getGvIndex(pop, simParam$traits, simParam$activeQtl,
+    # Decoded and renumbered as in .newPop
+    gvRead = .decodedPop(pop, c(list(simParam$activeQtl), simParam$traits),
+                         simParam, nThreads)
+    tmp = getGvIndex(gvRead$pop, gvRead$maps[-1L], gvRead$maps[[1L]],
                      simParam$qtlIndex, simParam$nTraits, nThreads)
     pop@gv[] = tmp[[1]]
     gxeTmp = tmp[[2]]
@@ -1129,10 +1246,14 @@ newEmptyPop = function(ploidy=2L, simParam=NULL){
 
   # Create empty geno list
   nLoci = unname(sapply(simParam$genMap, length))
-  geno = vector("list", simParam$nChr)
-  for(i in seq_len(simParam$nChr)){
-    DIM1 = nLoci[i]%/%8L + (nLoci[i]%%8L > 0L)
-    geno[[i]] = array(as.raw(0), dim=c(DIM1, ploidy, 0))
+  if(.isFounderStorage(simParam)){
+    geno = .genomeKeys(integer(), integer())
+  }else{
+    geno = vector("list", simParam$nChr)
+    for(i in seq_len(simParam$nChr)){
+      DIM1 = nLoci[i]%/%8L + (nLoci[i]%%8L > 0L)
+      geno[[i]] = array(as.raw(0), dim=c(DIM1, ploidy, 0))
+    }
   }
 
   output = new("Pop",
@@ -1621,6 +1742,10 @@ newEmptyMultiPop = function(){
 #'
 #' @export
 unnameMultiPop = function(x, level = Inf) {
+  if (!isMultiPop(x)) {
+    stop("x must be a MultiPop")
+  }
+
   # Get max depth of nesting in MultiPop
   md = .depthMultiPop(x)
 

@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "mme.h"
 #include "mmeChol.h"
 
@@ -28,11 +30,20 @@
 // On the record side everything is done with V itself, which has the
 // dimension of the records whatever the kernels are. Each G_i is held as a
 // product L_i*R_i' of two thin matrices, L_i = Z_i*K_i and R_i = Z_i, or
-// L_i = R_i = M_i in the RR-BLUP form. When those have fewer columns than
-// there are records the n by n matrix G_i is never formed: G_i*v is
-// L_i*(R_i'*v) and tr(P*G_i) = tr((P*L_i)*R_i') is the sum of the
-// elementwise product of P*L_i and R_i. Otherwise forming G_i once is cheaper
-// than repeating those products in every iteration, and it is kept.
+// L_i = R_i = M_i in the RR-BLUP form. G_i is formed once and kept when the
+// variance components are estimated and L_i has at least an eighth as many
+// columns as there are records, or whenever it has at least as many. Without
+// it, every evaluation of the likelihood forms L_i*R_i' into V and every
+// iteration takes P*L_i for tr(P*G_i) = tr((P*L_i)*R_i'), the sum of the
+// elementwise product of P*L_i and R_i, each costing about 2*n^2*m for m
+// columns. Forming G_i once costs the same as one of those products, so it
+// pays for itself in the first iteration, but it holds n^2 more numbers. At
+// an eighth, the two products of a term already cost more in an iteration
+// than the Cholesky factorization of V, about n^3/3, while a thinner term
+// adds little to an iteration and the memory would not be worth it. With the variance components given,
+// V is formed and factored only once, so keeping a thinner G_i would cost
+// memory and save nothing. A G_i that is not kept is applied to a vector as
+// G_i*v = L_i*(R_i'*v).
 //
 // On the coefficient side everything is done with Henderson's mixed model
 // equations. Every term is written as G_i = W_i*W_i' with effects
@@ -65,7 +76,85 @@ const double rrblupMKTol = 1e-6;
 // Most times the step length can be halved before falling back to an EM step
 const int maxHalving = 10;
 
+// The sum of the elementwise product of A and B, which must be the same size.
+// For two plain matrices arma::accu(A%B) is a single BLAS dot product over
+// every element, and BLAS takes the length as a 32 bit integer whatever
+// ARMA_64BIT_WORD says. Past 2^31-1 elements that length overflows: dot
+// returns zero, or past 2^32 a partial sum, and nothing reports it. Taking
+// one column at a time keeps each length to the number of rows.
+double sumProd(const arma::mat& A, const arma::mat& B){
+  double acc = 0.0;
+  for(arma::uword c=0; c<A.n_cols; ++c){
+    acc += arma::dot(A.col(c), B.col(c));
+  }
+  return acc;
+}
+
+// The inverse of a symmetric positive definite matrix from its lower
+// Cholesky factor L, by LAPACK's potri. That inverts L and forms
+// L'^-1*L^-1 in place, using the triangle of each, in about two thirds of
+// the cost of inverting L and then multiplying the inverse by its
+// transpose as general matrices. potri fills the lower triangle only, and
+// it is copied to the upper, so the result is exactly symmetric. Returns
+// false if L has a zero on its diagonal.
+bool cholInverse(arma::mat& out, const arma::mat& L){
+  out = L;
+  if(out.n_rows==0){
+    return true;
+  }
+  char uplo = 'L';
+  arma::blas_int bn = arma::blas_int(out.n_rows);
+  arma::blas_int info = 0;
+  arma::lapack::potri(&uplo, &bn, out.memptr(), &bn, &info);
+  if(info!=0){
+    return false;
+  }
+  out = arma::symmatl(out);
+  return true;
+}
+
+// The lower Cholesky factor of a symmetric positive definite matrix, in place,
+// by LAPACK's potrf. Only the lower triangle of A is read, so a caller can
+// leave the upper one unset rather than filling and symmetrizing it, and A is
+// not copied first, as arma::chol copies it. The upper triangle is zeroed
+// afterward, so A is then the factor as arma::chol would give it. Returns
+// false if A is not positive definite.
+bool cholLowerInPlace(arma::mat& A){
+  if(A.n_rows==0){
+    return true;
+  }
+  char uplo = 'L';
+  arma::blas_int bn = arma::blas_int(A.n_rows);
+  arma::blas_int info = 0;
+  arma::lapack::potrf(&uplo, &bn, A.memptr(), &bn, &info);
+  if(info!=0){
+    return false;
+  }
+  for(arma::uword j=1; j<A.n_cols; ++j){
+    std::fill(A.colptr(j), A.colptr(j)+j, 0.0);
+  }
+  return true;
+}
+
 enum class Side { record, coefficient };
+
+// Stops a fit whose likelihood cannot be evaluated at a point the iterations
+// cannot move away from: the starting values, or variance components held
+// fixed. Trial points that fail are only rejected, but at these there is
+// nothing to fall back on. failure says which step of the evaluation failed,
+// and veMin, the smallest eigenvalue of Ve, separates a residual variance at
+// or near zero from a failure elsewhere. With a healthy Ve, V and C are
+// positive definite in exact arithmetic, so a failure to factor either one
+// points to a wrong result from the BLAS or LAPACK rather than to the data.
+// at names the point, and veScale the scale Ve is reported on.
+[[noreturn]] void evaluationFailed(const char* name, const char* at,
+                                   const char* failure, double veMin,
+                                   const char* veScale){
+  Rcpp::stop("%s: the REML likelihood cannot be evaluated at the %s, "
+               "because %s; the smallest eigenvalue of Ve%s is %g", name, at,
+             (failure!=nullptr) ? failure : "of an unknown failure", veScale,
+             veMin);
+}
 
 // A contiguous block of columns of T that is in the equations, and where its
 // coefficients start in the solution
@@ -80,6 +169,7 @@ struct RemlPoint {
   arma::vec theta; // Vu_1..Vu_k, then Ve
   double LL = 0.0;
   bool ok = false;
+  const char* failure = nullptr; // why the last evaluation failed
   // Record side
   arma::mat Lv;    // lower Cholesky factor of V
   arma::vec Py;
@@ -99,12 +189,18 @@ class MultiKernelREML {
 public:
   // On the record side G_i = L_i*R_i'. On the coefficient side L_i = R_i = W_i
   // and the effects of the term are F_i times those of W_i, or those of W_i
-  // themselves when F_i is null.
+  // themselves when F_i is null. Where Rlev_ is not null on the record side,
+  // R_i is an incidence matrix with those levels, and G_i = L_i*R_i' is taken
+  // as a copy of columns of L_i; see incidenceLevels. estimating says whether
+  // the variance components will be estimated, which decides which G_i are
+  // kept on the record side; see the top of this file.
   MultiKernelREML(const arma::vec& y_, const arma::mat& X, Side side_,
                   const std::vector<const arma::mat*>& L_,
                   const std::vector<const arma::mat*>& R_,
-                  const std::vector<const arma::mat*>& F_)
-    : side(side_), y(y_), L(L_), R(R_), F(F_){
+                  const std::vector<const arma::mat*>& F_,
+                  const std::vector<const arma::uvec*>& Rlev_,
+                  bool estimating)
+    : side(side_), y(y_), L(L_), R(R_), F(F_), Rlev(Rlev_){
     k = L.size();
     setFixed(X);
     meanDiag.set_size(k);
@@ -113,15 +209,18 @@ public:
     for(arma::uword i=0; i<k; ++i){
       const arma::mat& Li = *L[i];
       const arma::mat& Ri = *R[i];
-      meanDiag(i) = arma::accu(Li%Ri)/double(n);
+      double trG = sumProd(Li, Ri);
+      meanDiag(i) = trG/double(n);
       rankBound(i) = double(std::min(n, Li.n_cols));
       // A term whose G_i lies entirely in the span of X is absorbed by the
       // fixed effects: the likelihood does not depend on its variance, which
       // leaves the average information singular. The test is the trace of
-      // G_i after projecting out X, against the rounding in forming it.
-      arma::mat Lp = Li - Xr*(Xr.t()*Li);
-      arma::mat Rp = Ri - Xr*(Xr.t()*Ri);
-      double freeTrace = arma::accu(Lp%Rp);
+      // G_i after projecting out X, against the rounding in forming it. With
+      // Xr orthonormal that trace is tr(L_i'*R_i)-tr((Xr'*L_i)'*(Xr'*R_i)),
+      // which needs no projected copy of L_i or R_i.
+      arma::mat XtL = Xr.t()*Li;
+      arma::mat XtR = (&Ri==&Li) ? XtL : arma::mat(Xr.t()*Ri);
+      double freeTrace = trG - sumProd(XtL, XtR);
       double roundTrace = arma::accu(arma::abs(Li)%arma::abs(Ri));
       confounded(i) = !(freeTrace > 100.0*double(n)*arma::datum::eps*roundTrace);
     }
@@ -131,9 +230,10 @@ public:
       for(arma::uword i=0; i<k; ++i){
         const arma::mat& Li = *L[i];
         const arma::mat& Ri = *R[i];
-        if(Li.n_cols>=n){
+        if( (Li.n_cols>=n) || (estimating && (8*Li.n_cols>=n)) ){
           dense[i] = true;
-          G(i) = Li*Ri.t();
+          G(i) = (Rlev[i]!=nullptr) ? arma::mat(Li.cols(*Rlev[i])) :
+            arma::mat(Li*Ri.t());
           G(i) = 0.5*(G(i)+G(i).t()); // rounding only
         }
       }
@@ -177,6 +277,7 @@ public:
     L.assign(k, nullptr);
     R.assign(k, nullptr);
     F.assign(k, nullptr);
+    Rlev.assign(k, nullptr);
     meanDiag.set_size(k);
     rankBound = rank;
     confounded.zeros(k);
@@ -375,12 +476,34 @@ public:
   }
 
   // Runs the iterations from the starting values and leaves the final point
-  // in pt. Returns the number of iterations used.
-  int fit(RemlPoint& pt, int maxIter, double tol, const char* name){
+  // in pt. Returns the number of iterations used. start, when given, holds
+  // Vu_1..Vu_k and then Ve to start from instead, as when an earlier fit is
+  // refitted. A term that cannot be estimated stays at zero, and each
+  // component is raised to at least 1e-2 of its own starting value, as
+  // floorStart does for a matrix, so that one an earlier fit left at zero
+  // can still move.
+  int fit(RemlPoint& pt, int maxIter, double tol, const char* name,
+          const arma::vec* start=nullptr){
     pt.theta = startValues();
+    if(start!=nullptr){
+      for(arma::uword i=0; i<=k; ++i){
+        if( (i<k) && !estimable(i) ) continue;
+        double s0 = (*start)(i);
+        if(std::isfinite(s0)){
+          pt.theta(i) = std::max(s0, 1.0e-2*pt.theta(i));
+        }
+      }
+    }
+    // One term held at zero is an ordinary outcome, but with every term held
+    // the fit returns the fixed effects alone and would otherwise look like
+    // any other answer
+    if(arma::accu(estimable)==0){
+      Rf_warning("%s: no random term can be estimated, because each has a "
+                   "zero diagonal or lies in the span of X; every Vu is zero",
+                 name);
+    }
     if(!evaluate(pt)){
-      Rcpp::stop("%s: the variance matrix is not positive definite at the "
-                   "starting values", name);
+      evaluationFailed(name, "starting values", pt.failure, pt.theta(k), "");
     }
     int iter = 0;
     bool converged = false;
@@ -516,6 +639,7 @@ private:
   arma::vec b0; // that least squares fit
   arma::mat Xr;
   std::vector<const arma::mat*> L, R, F;
+  std::vector<const arma::uvec*> Rlev;
   arma::vec meanDiag, rankBound;
   arma::uvec estimable, confounded;
   double vy = 1.0, veFloor = 0.0;
@@ -557,15 +681,21 @@ private:
       if(pt.theta(i)==0.0) continue;
       if(dense[i]){
         V += pt.theta(i)*G(i);
+      }else if(Rlev[i]!=nullptr){
+        V += pt.theta(i)*L[i]->cols(*Rlev[i]);
       }else{
         V += pt.theta(i)*((*L[i])*(R[i]->t()));
       }
     }
-    V = 0.5*(V+V.t()); // rounding only
-    if(!arma::chol(pt.Lv, V, "lower")){
+    // V is factored in place from its lower triangle. A product L_i*R_i'
+    // that is symmetric only up to rounding is not symmetrized first: the
+    // factor reads one triangle, and averaging the two would cost another
+    // pass over V and a copy for what is only rounding.
+    if(!cholLowerInPlace(V)){
+      pt.failure = "V is not positive definite on the record side";
       return false;
     }
-    V.reset();
+    pt.Lv = std::move(V);
     double logDetV = 2.0*arma::accu(arma::log(pt.Lv.diag()));
     // With V = Lv*Lv', Q = Lv^-1*X and z = Lv^-1*y give X'*V^-1*X = Q'*Q,
     // and r = z - Q*(Q'*Q)^-1*Q'*z gives P*y = Lv'^-1*r and y'*P*y = r'*r
@@ -576,6 +706,7 @@ private:
     A = 0.5*(A+A.t()); // rounding only
     double logDetA;
     if(!invAndLogDet(pt.Ainv, logDetA, A)){
+      pt.failure = "X'*V^-1*X is not positive definite on the record side";
       return false;
     }
     arma::vec r = z - Q*(pt.Ainv*(Q.t()*z));
@@ -585,6 +716,9 @@ private:
     pt.LL = -0.5*(double(n-p)*std::log(2.0*arma::datum::pi) + logDetV +
       logDetA + yPy);
     pt.ok = std::isfinite(pt.LL);
+    if(!pt.ok){
+      pt.failure = "the log-likelihood is not finite on the record side";
+    }
     return pt.ok;
   }
 
@@ -593,12 +727,8 @@ private:
     score.set_size(k+1);
     // P = V^-1 - V^-1*X*(X'*V^-1*X)^-1*X'*V^-1, with V^-1 = Lv'^-1*Lv^-1
     arma::mat P;
-    {
-      arma::mat Linv;
-      if(!arma::inv(Linv, arma::trimatl(pt.Lv))){
-        Rcpp::stop("could not invert the Cholesky factor of V");
-      }
-      P = Linv.t()*Linv;
+    if(!cholInverse(P, pt.Lv)){
+      Rcpp::stop("could not invert the Cholesky factor of V");
     }
     P -= pt.VinvX*pt.Ainv*pt.VinvX.t();
     P = 0.5*(P+P.t()); // rounding only
@@ -607,10 +737,10 @@ private:
       double trPG;
       if(dense[i]){
         W.col(i) = G(i)*pt.Py;
-        trPG = arma::accu(P%G(i));
+        trPG = sumProd(P, G(i));
       }else{
         W.col(i) = (*L[i])*(R[i]->t()*pt.Py);
-        trPG = arma::accu((P*(*L[i]))%(*R[i]));
+        trPG = sumProd(P*(*L[i]), *R[i]);
       }
       score(i) = 0.5*(arma::dot(pt.Py, W.col(i)) - trPG);
     }
@@ -661,7 +791,10 @@ private:
         pt.idx(s.pos+j) = s.start+j;
       }
     }
-    arma::mat C = TtT.submat(pt.idx, pt.idx)/ve;
+    // With every term in the equations the columns are all of T's, in order,
+    // and C is taken from T'*T directly rather than through an index
+    arma::mat C = (pt.idx.n_elem==TtT.n_cols) ? arma::mat(TtT/ve) :
+      arma::mat(TtT.submat(pt.idx, pt.idx)/ve);
     for(arma::uword i=0; i<k; ++i){
       if(pt.termSeg[i]>=0){
         const Segment& s = pt.segs[pt.termSeg[i]];
@@ -670,10 +803,11 @@ private:
         }
       }
     }
-    if(!arma::chol(pt.Lc, C, "lower")){
+    if(!cholLowerInPlace(C)){
+      pt.failure = "C is not positive definite on the coefficient side";
       return false;
     }
-    C.reset();
+    pt.Lc = std::move(C);
     double logDetC = 2.0*arma::accu(arma::log(pt.Lc.diag()));
     arma::vec rhs = Tty.elem(pt.idx)/ve;
     const arma::solve_opts::opts fast = arma::solve_opts::fast;
@@ -684,6 +818,9 @@ private:
     pt.LL = -0.5*(double(n-p)*std::log(2.0*arma::datum::pi) +
       double(n)*std::log(ve) + logDetG + logDetC + yPy);
     pt.ok = std::isfinite(pt.LL);
+    if(!pt.ok){
+      pt.failure = "the log-likelihood is not finite on the coefficient side";
+    }
     return pt.ok;
   }
 
@@ -799,26 +936,68 @@ void checkZKlist(const arma::mat& y, const arma::field<arma::mat>& Zlist,
   }
 }
 
+// A factor F of a symmetric covariance matrix K, K = F*F', with a row per row
+// of K.
+//
+// Any factor gives the same model, since only Z*F*F'*Z' enters the likelihood
+// and the BLUPs F*a do not depend on which factor is used. A positive
+// definite K, which is the usual case, is recognized by its Cholesky
+// factorization, and its Cholesky factor serves. That costs a small fraction
+// of an eigendecomposition with its eigenvectors.
+//
+// Otherwise F = Q*diag(sqrt(lambda)) over the positive eigenvalues, so a
+// singular K is handled by having fewer columns. Every positive eigenvalue
+// is kept, however small next to the largest: Z can scale a direction back
+// up, so whether it matters is only known after Z is applied, and dropping it
+// here would fit a different model from the record side.
+arma::mat kernelFactor(const arma::mat& K, const char* name){
+  const arma::uword m = K.n_rows;
+  arma::mat F;
+  if(m==0){
+    F.set_size(0, 0);
+    return F;
+  }
+  if(arma::chol(F, K, "lower")){
+    return F;
+  }
+  arma::vec lambda(m);
+  arma::mat Q(m, m);
+  if(eigen2(lambda, Q, K)!=0){
+    Rcpp::stop("%s: eigendecomposition of K failed", name);
+  }
+  double maxLambda = arma::abs(lambda).max();
+  if(lambda.min() < -std::sqrt(arma::datum::eps)*maxLambda){
+    Rcpp::stop("%s: each K must be positive semidefinite", name);
+  }
+  arma::uvec keep = find(lambda>0.0);
+  F = Q.cols(keep);
+  F.each_row() %= sqrt(lambda(keep)).t();
+  return F;
+}
+
 // Fits either form of the model. In the RR-BLUP form (rrForm) the matrices
 // in Zlist are the marker matrices and Klist is not used. side is 0 to
 // choose the cheaper side, 1 for the record side and 2 for the coefficient
 // side. When fixedTheta is given, holding Vu_1..Vu_k and then Ve, the
 // variance components are not estimated: the model is evaluated once at
-// those values for its BLUPs, and maxIter and tol are not used. The inputs
-// must already have been checked.
+// those values for its BLUPs, and maxIter and tol are not used. When
+// startTheta is given instead, REML starts from it. The inputs must already
+// have been checked.
 Rcpp::List fitMultiKernel(const arma::mat& y, const arma::mat& X,
                           const arma::field<arma::mat>& Zlist,
                           const arma::field<arma::mat>& Klist, bool rrForm,
                           int maxIter, double tol, int sideRequest,
                           const char* name, bool reportSide,
-                          const arma::vec* fixedTheta=nullptr){
+                          const arma::vec* fixedTheta=nullptr,
+                          const arma::vec* startTheta=nullptr){
   arma::uword n = y.n_rows;
   arma::uword k = Zlist.n_elem;
 
   // The number of coefficients is not known until the covariance matrices
   // are factored, so the side is chosen on the number of columns, which is
-  // an upper bound for it. Factoring a covariance matrix adds the cube of
-  // its size to the coefficient side.
+  // an upper bound for it. Both sides factor each covariance matrix once by
+  // Cholesky, the record side to check it and the coefficient side for its
+  // factor, so that cost does not favor either and is left out.
   Side side;
   if(sideRequest==1){
     side = Side::record;
@@ -826,18 +1005,18 @@ Rcpp::List fitMultiKernel(const arma::mat& y, const arma::mat& X,
     side = Side::coefficient;
   }else{
     arma::uword c = X.n_cols;
-    double extra = 0.0;
     for(arma::uword i=0; i<k; ++i){
-      double m = double(Zlist(i).n_cols);
       c += Zlist(i).n_cols;
-      if(!rrForm) extra += m*m*m;
     }
-    side = useCoefficientSide(n, c, k, extra) ? Side::coefficient :
-      Side::record;
+    side = useCoefficientSide(n, c, k) ? Side::coefficient : Side::record;
   }
 
   arma::field<arma::mat> D(k), Fs(k);
   std::vector<const arma::mat*> L(k), R(k), F(k, nullptr);
+  // The level of each record for a Z_i that is an incidence matrix, so that
+  // products with Z_i can be taken as copies; see incidenceLevels
+  arma::field<arma::uvec> lev(k);
+  std::vector<const arma::uvec*> Rlev(k, nullptr);
   for(arma::uword i=0; i<k; ++i){
     if(rrForm){
       L[i] = &Zlist(i);
@@ -845,6 +1024,7 @@ Rcpp::List fitMultiKernel(const arma::mat& y, const arma::mat& X,
       continue;
     }
     const arma::mat& Z = Zlist(i);
+    bool incidence = incidenceLevels(Z, lev(i));
     // K_i is symmetrized first so that Z_i*K_i*Z_i' is symmetric
     arma::mat K = 0.5*(Klist(i)+Klist(i).t());
     if(side==Side::record){
@@ -857,34 +1037,17 @@ Rcpp::List fitMultiKernel(const arma::mat& y, const arma::mat& X,
                     ": each K must be positive semidefinite");
       // Z_i*K_i is formed once, and the BLUP K_i*Z_i'*P*y can be read off
       // as (Z_i*K_i)'*P*y
-      D(i) = Z*K;
+      if(incidence){
+        D(i) = K.rows(lev(i));
+        Rlev[i] = &lev(i);
+      }else{
+        D(i) = Z*K;
+      }
       L[i] = &D(i);
       R[i] = &Zlist(i);
     }else{
-      // K_i = F_i*F_i' with F_i = Q*diag(sqrt(lambda)) over the positive
-      // eigenvalues, so a singular K_i is handled by having fewer columns.
-      // Every positive eigenvalue is kept, however small next to the
-      // largest: Z_i can scale a direction back up, so whether it matters is
-      // only known after Z_i is applied, and dropping it here would fit a
-      // different model from the record side.
-      arma::uword m = K.n_rows;
-      arma::vec lambda(m);
-      arma::mat Q(m, m);
-      if(m>0){
-        if(eigen2(lambda, Q, K)!=0){
-          Rcpp::stop("%s: eigendecomposition of K failed", name);
-        }
-        double maxLambda = arma::abs(lambda).max();
-        if(lambda.min() < -std::sqrt(arma::datum::eps)*maxLambda){
-          Rcpp::stop("%s: each K must be positive semidefinite", name);
-        }
-        arma::uvec keep = find(lambda>0.0);
-        Fs(i) = Q.cols(keep);
-        Fs(i).each_row() %= sqrt(lambda(keep)).t();
-      }else{
-        Fs(i).set_size(0, 0);
-      }
-      D(i) = Z*Fs(i);
+      Fs(i) = kernelFactor(K, name);
+      D(i) = incidence ? arma::mat(Fs(i).rows(lev(i))) : arma::mat(Z*Fs(i));
       L[i] = &D(i);
       R[i] = &D(i);
       F[i] = &Fs(i);
@@ -892,17 +1055,17 @@ Rcpp::List fitMultiKernel(const arma::mat& y, const arma::mat& X,
   }
 
   arma::vec yv = y.col(0);
-  MultiKernelREML reml(yv, X, side, L, R, F);
+  MultiKernelREML reml(yv, X, side, L, R, F, Rlev, fixedTheta==nullptr);
   RemlPoint pt;
   int iter = 0;
   if(fixedTheta!=nullptr){
     pt.theta = *fixedTheta;
     if(!reml.evaluate(pt)){
-      Rcpp::stop("%s: the variance matrix is not positive definite at the "
-                   "supplied variance components", name);
+      evaluationFailed(name, "supplied variance components", pt.failure,
+                       pt.theta(reml.k), "");
     }
   }else{
-    iter = reml.fit(pt, maxIter, tol, name);
+    iter = reml.fit(pt, maxIter, tol, name, startTheta);
   }
 
   arma::field<arma::mat> u(k);
@@ -929,10 +1092,10 @@ Rcpp::List fitMultiKernel(const arma::mat& y, const arma::mat& X,
 //   Y = X*B + sum_i M_i*U_i + E,
 //   vec(U_i) ~ N(0, Vu_i (x) I),  vec(E) ~ N(0, Ve (x) I),
 //
-// for t traits recorded on every one of n records, with Vu_i and Ve
+// for t traits on n records, with Vu_i and Ve
 // unstructured t by t covariance matrices. The variance components are
-// estimated by REML, by the same scheme as the single kernel multiple trait
-// solver in mmeMultiTrait.cpp: a few EM steps, then Newton steps in the lower
+// estimated by REML, by the scheme of the single kernel multiple trait solver
+// in mmeMultiTrait.cpp without its initial EM steps: Newton steps in the lower
 // Cholesky factors of the covariance matrices, whose Hessian is the average
 // information matrix of Gilmour et al. (1995) carried through the Jacobian
 // of V = L*L' together with the exact second order term of that map.
@@ -980,11 +1143,40 @@ Rcpp::List fitMultiKernel(const arma::mat& y, const arma::mat& X,
 // t by t products against traces of C^-1 that do not depend on a or b, and
 // those are worked out once per kernel.
 //
-// The data are held as matrices with one column per trait, so the layout
-// assumes every trait is recorded on every record. Supporting missing
-// records would mean selecting the observed entries of vec(Y) on the record
-// side and summing the residual terms of the coefficient side over the
-// patterns of missing traits.
+// A trait that is not recorded on a record is missing in Y. The record side
+// then keeps only the rows and columns of V that belong to a recorded value.
+// On the coefficient side, R^-1 gives each record the inverse of Ve over the
+// traits it has, padded with zeros, which is the same for every record with
+// the same pattern of recorded traits. With R_q that matrix for pattern q,
+// T_q the rows of T for its records and F_r the trait factor of block r of
+// the design, the blocks of C become
+//
+//   sum_q (F_r'*R_q*F_s) (x) T_rq'*T_sq
+//
+// and the cross products T_q'*T_q are formed once for each pattern. The
+// traces for Ve are sums over the patterns in the same way. Those for Vu_i
+// are not: T_r'*R^-1*G_i*R^-1*T_s would pair the patterns with each other.
+// With B = W'*R^-1*(I (x) M_i), which is a single sum over the patterns,
+//
+//   tr(C^-1*W'*R^-1*(E_ab (x) G_i)*R^-1*W) = tr(E_ab*S),
+//
+// where S holds the traces of the m_i by m_i blocks of B'*C^-1*B, found from
+// Z = Lc^-1*B for the Cholesky factor Lc of C.
+//
+// The matrices with one row per record and one column per trait, such as P*y,
+// hold zero where the value is missing, so the products that use them need no
+// change. Three things follow.
+//
+// The fixed effects are fitted to each trait's own records, with a basis of
+// its own, because X can lose rank on them, as when a trait is not recorded
+// in one level of a fixed effect.
+//
+// The likelihood does not depend on the residual covariance of two traits
+// that are never recorded together, so that element of Ve is a convention
+// rather than an estimate; see completeVe.
+//
+// The complete case keeps its own code throughout, so its results do not
+// depend on any of this.
 
 // Everything the iterations need at one value of the variance components
 struct MvMkPoint {
@@ -992,6 +1184,7 @@ struct MvMkPoint {
   std::vector<arma::mat> V;  // Lf*Lf'
   double LL = 0.0;
   bool ok = false;
+  const char* failure = nullptr; // why the last evaluation failed
   arma::mat A;     // P*y as an n by t matrix
   // Record side
   arma::mat Lv;    // lower Cholesky factor of V
@@ -1000,6 +1193,7 @@ struct MvMkPoint {
   // Coefficient side
   arma::mat Lc;    // lower Cholesky factor of C
   arma::mat VeInv;
+  std::vector<arma::mat> Rq; // with missing records, R_q for each pattern
   arma::vec sol;
 };
 
@@ -1030,10 +1224,25 @@ public:
       Ms(i) = M/std::sqrt(md(i));
       // A term that lies entirely in the span of X is absorbed by the fixed
       // effects and its variance cannot be estimated, so it is held at zero,
-      // as in the single trait solver
-      arma::mat Mp = Ms(i) - Xr*(Xr.t()*Ms(i));
-      double freeTrace = arma::accu(arma::square(Mp));
+      // as in the single trait solver. The trace after projecting out X is
+      // found without a projected copy of the markers, as there.
+      // With missing records each trait has fixed effects of its own, and the
+      // term is held only if every trait's absorb it.
+      if(partial){
+        held(i) = 1;
+        for(arma::uword j=0; j<nT; ++j){
+          arma::mat Mo = Ms(i).rows(obs[j]);
+          double roundTrace = arma::accu(arma::square(Mo));
+          double freeTrace = roundTrace -
+            arma::accu(arma::square(fdTrait[j].Q.t()*Mo));
+          if(freeTrace > 100.0*double(n)*arma::datum::eps*roundTrace){
+            held(i) = 0;
+          }
+        }
+        continue;
+      }
       double roundTrace = arma::accu(arma::square(Ms(i)));
+      double freeTrace = roundTrace - arma::accu(arma::square(Xr.t()*Ms(i)));
       if(!(freeTrace > 100.0*double(n)*arma::datum::eps*roundTrace)){
         held(i) = 1;
       }
@@ -1046,8 +1255,12 @@ public:
         G(i) = Ms(i)*Ms(i).t();
         G(i) = 0.5*(G(i)+G(i).t()); // rounding only
       }
-      Xf = arma::kron(arma::eye(nT, nT), Xr);
-      yv = arma::vectorise(Y);
+      if(!partial){
+        Xf = arma::kron(arma::eye(nT, nT), Xr);
+        yv = arma::vectorise(Y);
+      }
+    }else if(partial){
+      setPartialCoefficient();
     }else{
       // T = [Xr M_1 ... M_k], with T'*T, T'*Y and each T'*G_i*T formed once
       nSeg = k+1;
@@ -1097,6 +1310,9 @@ public:
     : side(Side::record){
     k = Glist.n_elem;
     setResponses(Yin, X);
+    if(partial){
+      Rcpp::stop("every trait must be recorded on every record");
+    }
     haveCodes = false;
     md.zeros(k);
     rankBound = rank;
@@ -1127,11 +1343,42 @@ public:
     yv = arma::vectorise(Y);
   }
 
+  // N is the number of recorded values, n*nT unless some are missing
   arma::uword n, nT, k, N, p;
   FixedDesign fd;
   TraitScale ts;
   arma::mat B0;
   double veFloor = 0.0;
+
+  // With missing records, when partial is set: the records of each trait,
+  // the position of its first one among the recorded values, the position of
+  // each of the recorded values in vec(Y), the number of records each pair of
+  // traits share, whether each value is recorded, and each trait's fixed effects with the least squares fit
+  // taken off it. fd, B0, Xr and p are then not used.
+  bool partial = false;
+  std::vector<arma::uvec> obs;
+  arma::uvec obsStart, obsIdx;
+  arma::umat nShared, recorded;
+  std::vector<FixedDesign> fdTrait;
+  std::vector<arma::vec> b0Trait;
+
+  // The number of fixed effects, over every trait
+  arma::uword nFixed() const{
+    return partial ? Xf.n_cols : p*nT;
+  }
+
+  // Ve with the covariances of traits never recorded together, which the
+  // likelihood does not depend on, set by maxDetCompletion. It is applied
+  // after every step, so that where the iteration has been does not decide
+  // them. Ve is returned as it was if the result is not above the floor.
+  arma::mat completeVe(const arma::mat& Ve) const{
+    arma::mat out = Ve;
+    if(!partial || arma::all(arma::vectorise(nShared)>0) ||
+       !maxDetCompletion(out, nShared)){
+      return Ve;
+    }
+    return aboveFloor(out) ? out : Ve;
+  }
 
   // Raises any eigenvalue of Ve below the floor to it
   arma::mat floorVe(const arma::mat& Ve) const{
@@ -1162,7 +1409,7 @@ public:
   // phenotypic correlation net of the fixed effects. If that leaves a matrix
   // singular the matrices start diagonal instead.
   void startValues(MvMkPoint& pt) const{
-    arma::rowvec vy = arma::sum(arma::square(Y), 0)/double(n-p);
+    arma::rowvec vy = residualVar();
     for(arma::uword j=0; j<nT; ++j){
       if(!(vy(j)>0.0) || !std::isfinite(vy(j))){
         vy(j) = 1.0;
@@ -1173,6 +1420,18 @@ public:
     arma::vec sd = sqrt(arma::clamp(Rr.diag(), arma::datum::eps,
                                     arma::datum::inf));
     arma::mat rho = Rr/(sd*sd.t());
+    if(partial){
+      // The correlation over the records two traits share, and zero when
+      // they share none
+      for(arma::uword a=0; a<nT; ++a){
+        for(arma::uword b=0; b<nT; ++b){
+          arma::uvec both = arma::intersect(obs[a], obs[b]);
+          arma::vec ya = Y.col(a), yb = Y.col(b);
+          double len = arma::norm(ya.elem(both))*arma::norm(yb.elem(both));
+          rho(a,b) = (len>0.0) ? Rr(a,b)/len : 0.0;
+        }
+      }
+    }
     rho.diag().ones();
     arma::vec ve = vy.t()*((nEst>0.0) ? 0.5 : 1.0);
     arma::vec vu = vy.t()*((nEst>0.0) ? 0.5/nEst : 0.0);
@@ -1200,10 +1459,14 @@ public:
   bool evaluate(MvMkPoint& pt) const{
     if(!aboveFloor(pt.V[k])){
       pt.ok = false;
+      pt.failure = "Ve has an eigenvalue below its floor";
       return false;
     }
     if(side==Side::record){
       return evaluateRecord(pt);
+    }
+    if(partial){
+      return evaluatePartial(pt);
     }
     return evaluateCoefficient(pt);
   }
@@ -1214,6 +1477,8 @@ public:
   void derivatives(const MvMkPoint& pt, arma::vec& score, arma::mat& AI) const{
     if(side==Side::record){
       derivativesRecord(pt, score, AI);
+    }else if(partial){
+      derivativesPartial(pt, score, AI);
     }else{
       derivativesCoefficient(pt, score, AI);
     }
@@ -1221,8 +1486,23 @@ public:
 
   // Runs the iterations and leaves the final point in pt. Returns the number
   // of iterations used.
-  int fit(MvMkPoint& pt, int maxIter, double tol, const char* name){
-    const int nEM = 5;
+  //
+  // Every iteration tries a Newton step first, and an EM step only when the
+  // Newton step cannot be made to keep the likelihood from falling. Starting
+  // with a few EM steps, as the single kernel solver in mmeMultiTrait.cpp
+  // does, was tried and dropped: over two to four traits, with genetic and
+  // residual correlations up to 0.999 in size, terms with no variance, traits
+  // on scales a thousand times apart and 60 to 1500 records, starting with
+  // Newton steps reached the same likelihood, to within the change that
+  // stops the iteration, in about a third fewer iterations, and never needed
+  // more. The EM steps did not make the iteration more reliable either: no
+  // case failed either way.
+  // start, when given, holds Vu_1..Vu_k and then Ve to start from, in the
+  // units of the traits and markers that fitMultiKernelMV returns, and is
+  // taken to the standardized scale the iteration works on and raised off
+  // the boundary by floorStart
+  int fit(MvMkPoint& pt, int maxIter, double tol, const char* name,
+          const std::vector<arma::mat>* start=nullptr){
     const arma::uword nMat = k+1;
     const arma::uword nTot = nMat*nPar;
     // The parameters that move: those of every term that can be estimated,
@@ -1237,10 +1517,33 @@ public:
     }
     arma::uvec f(freeIdx);
 
+    // As in the single trait solver
+    if(arma::accu(held)==k){
+      Rf_warning("%s: no random term can be estimated, because each has a "
+                   "zero diagonal or lies in the span of X; every Vu is zero",
+                 name);
+    }
     startValues(pt);
+    if(start!=nullptr){
+      const arma::mat Dinv = arma::diagmat(1.0/ts.sd);
+      for(arma::uword g=0; g<nMat; ++g){
+        if( (g<k) && held(g) ) continue;
+        double s = (g<k) ? termScale(g) : 1.0;
+        arma::mat V = floorStart(Dinv*(*start)[g]*Dinv*s, pt.V[g]);
+        if(g==k){
+          V = floorVe(V);
+        }
+        pt.Lf[g] = lowerChol(V);
+        pt.V[g] = pt.Lf[g]*pt.Lf[g].t();
+      }
+    }
+    setCompleteVe(pt);
     if(!evaluate(pt)){
-      Rcpp::stop("%s: the variance matrix is not positive definite at the "
-                   "starting values", name);
+      arma::vec veVal;
+      double veMin = arma::eig_sym(veVal, 0.5*(pt.V[k]+pt.V[k].t())) ?
+        veVal.min() : arma::datum::nan;
+      evaluationFailed(name, "starting values", pt.failure, veMin,
+                       ", with each trait scaled to unit variance,");
     }
     int iter = 0;
     bool converged = false;
@@ -1250,49 +1553,47 @@ public:
       derivatives(pt, gV, AI);
       MvMkPoint next;
       bool accepted = false;
-      if(iter>nEM){
-        arma::mat J(nTot, nTot, arma::fill::zeros);
-        arma::mat Kc(nTot, nTot, arma::fill::zeros);
-        for(arma::uword g : freeMat){
-          arma::uword a = g*nPar, b = g*nPar+nPar-1;
-          J.submat(a, a, b, b) = cholJacobian(pt.Lf[g], rowIdx, colIdx);
-          Kc.submat(a, a, b, b) =
-            cholCurvature(gradMatrix(gV, a, nT, rowIdx, colIdx), rowIdx, colIdx);
-        }
-        arma::mat Jf = J.submat(f, f);
-        arma::vec gL = Jf.t()*gV.elem(f);
-        // Negative Hessian of the likelihood with respect to the factors
-        arma::mat negH = Jf.t()*AI.submat(f, f)*Jf - Kc.submat(f, f);
-        negH = 0.5*(negH+negH.t());
-        arma::vec hVal;
-        arma::mat hVec;
-        if(arma::eig_sym(hVal, hVec, negH)){
-          // A direction of negative curvature has the sign of its eigenvalue
-          // reversed, so the step is always one of ascent
-          hVal = arma::abs(hVal);
-          double floorVal = 1.0e-10*std::max(hVal.max(), 1.0e-300);
-          hVal.elem(find(hVal<floorVal)).fill(floorVal);
-          arma::vec step = hVec*((hVec.t()*gL)/hVal);
-          double alpha = 1.0;
-          for(int h=0; h<10; ++h){
-            next.Lf = pt.Lf;
-            arma::uword pos = 0;
-            for(arma::uword g : freeMat){
-              for(arma::uword q=0; q<nPar; ++q){
-                next.Lf[g](rowIdx(q), colIdx(q)) += alpha*step(pos);
-                ++pos;
-              }
+      arma::mat J(nTot, nTot, arma::fill::zeros);
+      arma::mat Kc(nTot, nTot, arma::fill::zeros);
+      for(arma::uword g : freeMat){
+        arma::uword a = g*nPar, b = g*nPar+nPar-1;
+        J.submat(a, a, b, b) = cholJacobian(pt.Lf[g], rowIdx, colIdx);
+        Kc.submat(a, a, b, b) =
+          cholCurvature(gradMatrix(gV, a, nT, rowIdx, colIdx), rowIdx, colIdx);
+      }
+      arma::mat Jf = J.submat(f, f);
+      arma::vec gL = Jf.t()*gV.elem(f);
+      // Negative Hessian of the likelihood with respect to the factors
+      arma::mat negH = Jf.t()*AI.submat(f, f)*Jf - Kc.submat(f, f);
+      negH = 0.5*(negH+negH.t());
+      arma::vec hVal;
+      arma::mat hVec;
+      if(arma::eig_sym(hVal, hVec, negH)){
+        // A direction of negative curvature has the sign of its eigenvalue
+        // reversed, so the step is always one of ascent
+        hVal = arma::abs(hVal);
+        double floorVal = 1.0e-10*std::max(hVal.max(), 1.0e-300);
+        hVal.elem(find(hVal<floorVal)).fill(floorVal);
+        arma::vec step = hVec*((hVec.t()*gL)/hVal);
+        double alpha = 1.0;
+        for(int h=0; h<10; ++h){
+          next.Lf = pt.Lf;
+          arma::uword pos = 0;
+          for(arma::uword g : freeMat){
+            for(arma::uword q=0; q<nPar; ++q){
+              next.Lf[g](rowIdx(q), colIdx(q)) += alpha*step(pos);
+              ++pos;
             }
-            next.V.assign(nMat, arma::mat());
-            for(arma::uword g=0; g<nMat; ++g){
-              next.V[g] = next.Lf[g]*next.Lf[g].t();
-            }
-            if(evaluate(next) && (next.LL>=pt.LL)){
-              accepted = true;
-              break;
-            }
-            alpha *= 0.5;
           }
+          next.V.assign(nMat, arma::mat());
+          for(arma::uword g=0; g<nMat; ++g){
+            next.V[g] = next.Lf[g]*next.Lf[g].t();
+          }
+          if(evaluate(next) && (next.LL>=pt.LL)){
+            accepted = true;
+            break;
+          }
+          alpha *= 0.5;
         }
       }
       if(!accepted){
@@ -1332,7 +1633,8 @@ public:
       }
       double change = next.LL - pt.LL;
       pt = next;
-      if( (iter>nEM) && (std::abs(change)<tol) ){
+      setCompleteVe(pt);
+      if(std::abs(change)<tol){
         converged = true;
         break;
       }
@@ -1354,6 +1656,47 @@ public:
     return arma::reshape(pt.sol.head(p*nT), p, nT);
   }
 
+  // The fixed effects in the units of the traits, one row for each of the
+  // nCol columns of X, with zeros for those a trait's fit dropped
+  arma::mat fixedEffects(const MvMkPoint& pt, arma::uword nCol) const{
+    if(!partial){
+      return fixedEffectsFromBasis(fd, betaBasis(pt)*arma::diagmat(ts.sd)+B0,
+                                   nCol);
+    }
+    arma::vec br;
+    if(side==Side::record){
+      br = pt.Ainv*(pt.VinvX.t()*yv);
+    }else{
+      br = pt.sol.head(nFixed());
+    }
+    arma::mat out(nCol, nT);
+    arma::uword pos = 0;
+    for(arma::uword j=0; j<nT; ++j){
+      arma::uword pj = fdTrait[j].Q.n_cols;
+      arma::mat bj = br.subvec(pos, pos+pj-1)*ts.sd(j)+b0Trait[j];
+      out.col(j) = fixedEffectsFromBasis(fdTrait[j], bj, nCol);
+      pos += pj;
+    }
+    return out;
+  }
+
+  // What is added to the likelihood of the standardized traits, fitted
+  // through the orthonormal bases of the fixed effects, to give that of the
+  // traits themselves and X
+  double scaleLL() const{
+    if(!partial){
+      double dp = double(fd.Q.n_cols);
+      return -(double(n)-dp)*arma::accu(arma::log(ts.sd)) -
+        double(nT)*fd.logDetR;
+    }
+    double out = 0.0;
+    for(arma::uword j=0; j<nT; ++j){
+      out -= (double(obs[j].n_elem)-double(fdTrait[j].Q.n_cols))*
+        std::log(ts.sd(j)) + fdTrait[j].logDetR;
+    }
+    return out;
+  }
+
   // BLUP of term i's effects for the standardized traits and the scaled
   // markers, U_i = M_i'*(P*y)*Vu_i on the record side and A_i*L_i' on the
   // coefficient side
@@ -1366,6 +1709,13 @@ public:
     }
     if(side==Side::record){
       return Ms(i).t()*pt.A*pt.V[i];
+    }
+    if(partial){
+      const PartialBlock& b = blocks[nT+i];
+      if(b.len==0){
+        return arma::mat(0, nT);
+      }
+      return blockCoef(b, pt.sol)*pt.Lf[i].t();
     }
     arma::uword len = segLen(i+1);
     if(len==0){
@@ -1393,13 +1743,347 @@ private:
   arma::uword nPar = 0;
   // Record side
   arma::field<arma::mat> G;
-  arma::mat Xf;  // I (x) Xr
-  arma::vec yv;  // vec(Y)
+  arma::mat Xf;  // I (x) Xr, or each trait's own basis down the diagonal
+  arma::vec yv;  // vec(Y), the recorded values only
   // Coefficient side
   arma::uword nSeg = 0, nCoef = 0;
   arma::uvec segStart, segLen;
   arma::mat T, TtT, TtY;
   arma::field<arma::mat> GG; // T'*G_i*T
+  // Coefficient side with missing records. The design is in blocks: the fixed
+  // effects of each trait, and then each term. A block has len columns of T
+  // from start, and its coefficients are a len by width matrix from pos on,
+  // with a column per trait for a term and one for the fixed effects of a
+  // trait. T holds each trait's basis of the fixed effects, with zeros for the
+  // records it is missing on, and then the markers of every term.
+  struct PartialBlock {
+    arma::uword start, len, pos, width;
+  };
+  std::vector<PartialBlock> blocks;
+  std::vector<arma::uvec> patRows;   // the records of each pattern
+  std::vector<arma::uvec> patTraits; // and the traits they have
+  std::vector<arma::mat> TtTq;       // T_q'*T_q
+  std::vector<arma::vec> diagGq;     // for each term, the sums over the
+                                     // records of each pattern of diag(G_i)
+
+  void setPartialCoefficient(){
+    std::vector<std::vector<bool>> seen;
+    std::vector<std::vector<arma::uword>> rows;
+    for(arma::uword i=0; i<n; ++i){
+      std::vector<bool> has(nT);
+      std::vector<arma::uword> traits;
+      for(arma::uword j=0; j<nT; ++j){
+        has[j] = recorded(i,j)!=0;
+        if(has[j]) traits.push_back(j);
+      }
+      if(traits.empty()) continue; // such a record carries no information
+      arma::uword q = 0;
+      while( (q<seen.size()) && (seen[q]!=has) ){
+        ++q;
+      }
+      if(q==seen.size()){
+        seen.push_back(has);
+        rows.push_back(std::vector<arma::uword>());
+        patTraits.push_back(arma::uvec(traits));
+      }
+      rows[q].push_back(i);
+    }
+    arma::uword c = 0, pos = 0;
+    for(arma::uword j=0; j<nT; ++j){
+      arma::uword len = fdTrait[j].Q.n_cols;
+      blocks.push_back(PartialBlock{c, len, pos, 1});
+      c += len;
+      pos += len;
+    }
+    for(arma::uword i=0; i<k; ++i){
+      arma::uword len = Ms(i).n_cols;
+      blocks.push_back(PartialBlock{c, len, pos, nT});
+      c += len;
+      pos += len*nT;
+    }
+    nCoef = pos;
+    T.zeros(n, c);
+    for(arma::uword j=0; j<nT; ++j){
+      const arma::mat& Qj = fdTrait[j].Q;
+      for(arma::uword l=0; l<Qj.n_cols; ++l){
+        for(arma::uword r=0; r<Qj.n_rows; ++r){
+          T(obs[j](r), blocks[j].start+l) = Qj(r,l);
+        }
+      }
+    }
+    for(arma::uword i=0; i<k; ++i){
+      const PartialBlock& b = blocks[nT+i];
+      if(b.len>0){
+        T.cols(b.start, b.start+b.len-1) = Ms(i);
+      }
+    }
+    for(const std::vector<arma::uword>& r : rows){
+      patRows.push_back(arma::uvec(r));
+      arma::mat Tq = T.rows(patRows.back());
+      arma::mat TT = Tq.t()*Tq;
+      TtTq.push_back(0.5*(TT+TT.t())); // rounding only
+    }
+    for(arma::uword i=0; i<k; ++i){
+      arma::vec dg = arma::sum(arma::square(Ms(i)), 1);
+      arma::vec sums(patRows.size());
+      for(arma::uword q=0; q<patRows.size(); ++q){
+        sums(q) = arma::accu(dg.elem(patRows[q]));
+      }
+      diagGq.push_back(sums);
+    }
+  }
+
+  // F_r, the factor of a block of the design in the trait dimension: the
+  // trait itself for its fixed effects and L_i for term i
+  arma::mat blockFactor(const MvMkPoint& pt, arma::uword r) const{
+    if(r<nT){
+      arma::mat e(nT, 1, arma::fill::zeros);
+      e(r,0) = 1.0;
+      return e;
+    }
+    return pt.Lf[r-nT];
+  }
+
+  // A block's coefficients as a matrix
+  arma::mat blockCoef(const PartialBlock& b, const arma::vec& s) const{
+    return arma::reshape(s.subvec(b.pos, b.pos+b.len*b.width-1), b.len,
+                         b.width);
+  }
+
+  // A*R^-1 for an n by t matrix A, each record by the R_q of its pattern. The
+  // result is zero where a trait is missing, whatever A holds there.
+  arma::mat timesRinv(const MvMkPoint& pt, const arma::mat& A) const{
+    arma::mat res(A.n_rows, A.n_cols, arma::fill::zeros);
+    for(arma::uword q=0; q<patRows.size(); ++q){
+      res.rows(patRows[q]) = A.rows(patRows[q])*pt.Rq[q];
+    }
+    return res;
+  }
+
+  // W*s as an n by t matrix
+  arma::mat multPartial(const std::vector<arma::mat>& Fac,
+                        const arma::vec& s) const{
+    arma::mat res(n, nT, arma::fill::zeros);
+    for(arma::uword r=0; r<blocks.size(); ++r){
+      const PartialBlock& b = blocks[r];
+      if(b.len==0) continue;
+      res += T.cols(b.start, b.start+b.len-1)*
+        (blockCoef(b, s)*Fac[r].t());
+    }
+    return res;
+  }
+
+  // W'*vec(Z) for an n by t matrix Z
+  arma::vec crossPartial(const std::vector<arma::mat>& Fac,
+                         const arma::mat& Z) const{
+    arma::vec res(nCoef);
+    arma::mat TZ = T.t()*Z;
+    for(arma::uword r=0; r<blocks.size(); ++r){
+      const PartialBlock& b = blocks[r];
+      if(b.len==0) continue;
+      res.subvec(b.pos, b.pos+b.len*b.width-1) =
+        arma::vectorise(TZ.rows(b.start, b.start+b.len-1)*Fac[r]);
+    }
+    return res;
+  }
+
+  std::vector<arma::mat> blockFactors(const MvMkPoint& pt) const{
+    std::vector<arma::mat> Fac;
+    for(arma::uword r=0; r<blocks.size(); ++r){
+      Fac.push_back(blockFactor(pt, r));
+    }
+    return Fac;
+  }
+
+  // evaluateCoefficient with missing records
+  bool evaluatePartial(MvMkPoint& pt) const{
+    pt.ok = false;
+    const arma::uword nPat = patRows.size();
+    pt.Rq.assign(nPat, arma::mat(nT, nT, arma::fill::zeros));
+    double logDetR = 0.0;
+    for(arma::uword q=0; q<nPat; ++q){
+      arma::mat inv;
+      double ld;
+      if(!invAndLogDet(inv, ld, pt.V[k].submat(patTraits[q],
+                                               patTraits[q]))){
+        pt.failure = "Ve over the traits recorded together on some records "
+          "is not positive definite";
+        return false;
+      }
+      pt.Rq[q].submat(patTraits[q], patTraits[q]) = inv;
+      logDetR += double(patRows[q].n_elem)*ld;
+    }
+    const std::vector<arma::mat> Fac = blockFactors(pt);
+    // Only the lower triangle is needed, as in evaluateCoefficient
+    arma::mat C(nCoef, nCoef, arma::fill::zeros);
+    for(arma::uword q=0; q<nPat; ++q){
+      for(arma::uword r=0; r<blocks.size(); ++r){
+        const PartialBlock& br = blocks[r];
+        if(br.len==0) continue;
+        const arma::mat FR = Fac[r].t()*pt.Rq[q];
+        for(arma::uword s=0; s<=r; ++s){
+          const PartialBlock& bs = blocks[s];
+          if(bs.len==0) continue;
+          const arma::mat Frs = FR*Fac[s];
+          for(arma::uword t=0; t<br.width; ++t){
+            const arma::uword r0 = br.pos+t*br.len;
+            for(arma::uword u=0; u<bs.width; ++u){
+              if( ((s==r) && (u>t)) || (Frs(t,u)==0.0) ) continue;
+              const arma::uword s0 = bs.pos+u*bs.len;
+              C.submat(r0, s0, r0+br.len-1, s0+bs.len-1) +=
+                Frs(t,u)*TtTq[q].submat(br.start, bs.start,
+                                        br.start+br.len-1,
+                                        bs.start+bs.len-1);
+            }
+          }
+        }
+      }
+    }
+    for(arma::uword j=nFixed(); j<nCoef; ++j){
+      C(j,j) += 1.0;
+    }
+    if(!cholLowerInPlace(C)){
+      pt.failure = "C is not positive definite on the coefficient side, "
+        "with missing records";
+      return false;
+    }
+    pt.Lc = std::move(C);
+    double logDetC = 2.0*arma::accu(arma::log(pt.Lc.diag()));
+    arma::vec rhs = crossPartial(Fac, timesRinv(pt, Y));
+    const arma::solve_opts::opts fast = arma::solve_opts::fast;
+    pt.sol = arma::solve(arma::trimatu(pt.Lc.t()),
+                         arma::solve(arma::trimatl(pt.Lc), rhs, fast), fast);
+    arma::mat E = Y - multPartial(Fac, pt.sol);
+    pt.A = timesRinv(pt, E);
+    double yPy = arma::accu(E%pt.A);
+    if(nFixed()<nCoef){
+      yPy += arma::accu(arma::square(pt.sol.tail(nCoef-nFixed())));
+    }
+    pt.LL = -0.5*(double(N-nFixed())*std::log(2.0*arma::datum::pi) +
+      logDetR + logDetC + yPy);
+    pt.ok = std::isfinite(pt.LL);
+    if(!pt.ok){
+      pt.failure = "the log-likelihood is not finite on the coefficient "
+        "side, with missing records";
+    }
+    return pt.ok;
+  }
+
+  // derivativesCoefficient with missing records
+  void derivativesPartial(const MvMkPoint& pt, arma::vec& score,
+                          arma::mat& AI) const{
+    const arma::uword nTot = (k+1)*nPar;
+    const arma::uword nPat = patRows.size();
+    const std::vector<arma::mat> Fac = blockFactors(pt);
+    score.zeros(nTot);
+    arma::mat Cinv;
+    if(!cholInverse(Cinv, pt.Lc)){
+      Rcpp::stop("could not invert the Cholesky factor of C");
+    }
+    arma::mat Wv(n*nT, nTot, arma::fill::zeros);
+    for(arma::uword g=0; g<=k; ++g){
+      if( (g<k) && held(g) ) continue;
+      // Tr(a,b) is the trace of P over the pairs of the values of traits a
+      // and b, against G_g or the identity
+      arma::mat Tr(nT, nT, arma::fill::zeros);
+      arma::mat GA, AGA;
+      if(g<k){
+        const PartialBlock& bg = blocks[nT+g];
+        arma::mat B(nCoef, nT*bg.len, arma::fill::zeros);
+        for(arma::uword q=0; q<nPat; ++q){
+          Tr += diagGq[g](q)*pt.Rq[q];
+          for(arma::uword r=0; r<blocks.size(); ++r){
+            const PartialBlock& br = blocks[r];
+            if(br.len==0) continue;
+            const arma::mat FR = Fac[r].t()*pt.Rq[q];
+            for(arma::uword a=0; a<nT; ++a){
+              for(arma::uword t=0; t<br.width; ++t){
+                if(FR(t,a)==0.0) continue;
+                const arma::uword r0 = br.pos+t*br.len;
+                B.submat(r0, a*bg.len, r0+br.len-1, (a+1)*bg.len-1) +=
+                  FR(t,a)*TtTq[q].submat(br.start, bg.start,
+                                         br.start+br.len-1,
+                                         bg.start+bg.len-1);
+              }
+            }
+          }
+        }
+        B = arma::solve(arma::trimatl(pt.Lc), B, arma::solve_opts::fast);
+        for(arma::uword a=0; a<nT; ++a){
+          for(arma::uword b=0; b<=a; ++b){
+            // One column at a time, for the reason given for sumProd
+            double tr = 0.0;
+            for(arma::uword j=0; j<bg.len; ++j){
+              tr += arma::dot(B.col(a*bg.len+j), B.col(b*bg.len+j));
+            }
+            Tr(a,b) -= tr;
+            if(a!=b) Tr(b,a) -= tr;
+          }
+        }
+        arma::mat TA = Ms(g).t()*pt.A;
+        AGA = TA.t()*TA;
+        GA = Ms(g)*TA;
+      }else{
+        for(arma::uword q=0; q<nPat; ++q){
+          // The sum over the blocks of F_r*Gam(r,s)*F_s', where Gam(r,s)
+          // holds the traces of the blocks of C^-1 against T_rq'*T_sq, is the
+          // sum over the records of the covariance of their fitted values'
+          // errors
+          arma::mat Pev(nT, nT, arma::fill::zeros);
+          for(arma::uword r=0; r<blocks.size(); ++r){
+            const PartialBlock& br = blocks[r];
+            if(br.len==0) continue;
+            for(arma::uword s=0; s<=r; ++s){
+              const PartialBlock& bs = blocks[s];
+              if(bs.len==0) continue;
+              const arma::mat TTrs =
+                TtTq[q].submat(br.start, bs.start, br.start+br.len-1,
+                               bs.start+bs.len-1);
+              arma::mat Gam(br.width, bs.width);
+              for(arma::uword t=0; t<br.width; ++t){
+                for(arma::uword u=0; u<bs.width; ++u){
+                  const arma::uword r0 = br.pos+t*br.len;
+                  const arma::uword s0 = bs.pos+u*bs.len;
+                  Gam(t,u) = arma::accu(Cinv.submat(r0, s0, r0+br.len-1,
+                                                    s0+bs.len-1)%TTrs);
+                }
+              }
+              const arma::mat add = Fac[r]*Gam*Fac[s].t();
+              Pev += add;
+              if(s<r) Pev += add.t();
+            }
+          }
+          Tr += double(patRows[q].n_elem)*pt.Rq[q] -
+            pt.Rq[q]*Pev*pt.Rq[q];
+        }
+        AGA = pt.A.t()*pt.A;
+        GA = pt.A;
+      }
+      for(arma::uword q=0; q<nPar; ++q){
+        arma::uword a = rowIdx(q), b = colIdx(q);
+        double quad = (a==b) ? AGA(a,a) : AGA(a,b)+AGA(b,a);
+        double tr = (a==b) ? Tr(a,a) : Tr(a,b)+Tr(b,a);
+        score(g*nPar+q) = 0.5*(quad - tr);
+        Wv.col(g*nPar+q) = arma::vectorise(GA*unitMatrix(a, b));
+      }
+    }
+    // P*w = R^-1*(w - W*C^-1*W'*R^-1*w), with one product with C^-1 for every
+    // working variate
+    arma::mat Xs(nCoef, nTot);
+    for(arma::uword j=0; j<nTot; ++j){
+      const arma::mat wj(Wv.colptr(j), n, nT, false, true);
+      Xs.col(j) = crossPartial(Fac, timesRinv(pt, wj));
+    }
+    Xs = Cinv*Xs;
+    arma::mat PW(n*nT, nTot);
+    for(arma::uword j=0; j<nTot; ++j){
+      const arma::mat wj(Wv.colptr(j), n, nT, false, true);
+      PW.col(j) = arma::vectorise(
+        timesRinv(pt, wj-multPartial(Fac, Xs.col(j))));
+    }
+    AI = 0.5*(Wv.t()*PW);
+    AI = 0.5*(AI+AI.t()); // rounding only
+  }
 
   // Sets up the fixed effects and the responses. A least squares fit is
   // taken off Y and added back to the fixed effects, and the traits are
@@ -1409,6 +2093,11 @@ private:
     n = Yin.n_rows;
     nT = Yin.n_cols;
     N = n*nT;
+    partial = !Yin.is_finite();
+    if(partial){
+      setPartialResponses(Yin, X);
+      return;
+    }
     fd = fixedDesign(X);
     if(fd.keep.n_elem==0){
       Rcpp::stop("X must have at least one nonzero column");
@@ -1421,16 +2110,116 @@ private:
     arma::mat Ys = removeLeastSquares(Xr, Yin, B0);
     ts = traitScale(Ys);
     Y = ts.Y;
-    // The smallest eigenvalue Ve may take, as in the single trait solver: a
-    // small fraction of the least residual variance of a standardized trait.
-    // Without it a response that the markers fit almost exactly drives Ve, and
-    // with it V, toward singular, where the likelihood cannot be evaluated.
-    arma::rowvec vyFloor = arma::sum(arma::square(Y), 0)/double(n-p);
-    double vyMin = vyFloor.min();
+    setVeFloor();
+  }
+
+  // The smallest eigenvalue Ve may take, as in the single trait solver: a
+  // small fraction of the least residual variance of a standardized trait.
+  // Without it a response that the markers fit almost exactly drives Ve, and
+  // with it V, toward singular, where the likelihood cannot be evaluated.
+  void setVeFloor(){
+    double vyMin = residualVar().min();
     if(!(vyMin>0.0) || !std::isfinite(vyMin)){
       vyMin = 1.0;
     }
     veFloor = 1e-8*vyMin;
+  }
+
+  // Each standardized trait's residual variance after the least squares fit
+  arma::rowvec residualVar() const{
+    arma::rowvec ss = arma::sum(arma::square(Y), 0);
+    if(!partial){
+      return ss/double(n-p);
+    }
+    for(arma::uword j=0; j<nT; ++j){
+      ss(j) /= double(obs[j].n_elem-fdTrait[j].Q.n_cols);
+    }
+    return ss;
+  }
+
+  // setResponses with missing records, where everything it does for a trait
+  // is done on that trait's own records
+  void setPartialResponses(const arma::mat& Yin, const arma::mat& X){
+    obs.resize(nT);
+    fdTrait.resize(nT);
+    b0Trait.resize(nT);
+    obsStart.set_size(nT);
+    ts.sd.set_size(nT);
+    Y.zeros(n, nT);
+    recorded.zeros(n, nT);
+    N = 0;
+    arma::uword nFix = 0;
+    for(arma::uword j=0; j<nT; ++j){
+      arma::vec yj = Yin.col(j);
+      obs[j] = arma::find_finite(yj);
+      obsStart(j) = N;
+      N += obs[j].n_elem;
+      if(obs[j].n_elem>0){
+        fdTrait[j] = fixedDesign(X.rows(obs[j]));
+      }
+      const arma::mat& Qj = fdTrait[j].Q;
+      if( (fdTrait[j].keep.n_elem==0) || (Qj.n_cols>=obs[j].n_elem) ){
+        Rcpp::stop("trait %d must have more records than fixed effects",
+                   int(j)+1);
+      }
+      nFix += Qj.n_cols;
+      arma::mat b;
+      TraitScale one = traitScale(removeLeastSquares(Qj, yj.elem(obs[j]), b));
+      b0Trait[j] = b;
+      ts.sd(j) = one.sd(0);
+      for(arma::uword r=0; r<obs[j].n_elem; ++r){
+        Y(obs[j](r),j) = one.Y(r,0);
+        recorded(obs[j](r),j) = 1;
+      }
+    }
+    ts.Y = Y;
+    obsIdx.set_size(N);
+    Xf.zeros(N, nFix);
+    nShared.set_size(nT, nT);
+    arma::uword pos = 0;
+    for(arma::uword j=0; j<nT; ++j){
+      const arma::mat& Qj = fdTrait[j].Q;
+      arma::uword a = obsStart(j), b = obsStart(j)+obs[j].n_elem-1;
+      obsIdx.subvec(a, b) = obs[j]+j*n;
+      Xf.submat(a, pos, b, pos+Qj.n_cols-1) = Qj;
+      pos += Qj.n_cols;
+      for(arma::uword j2=0; j2<nT; ++j2){
+        arma::uvec both = arma::intersect(obs[j], obs[j2]);
+        nShared(j,j2) = both.n_elem;
+      }
+    }
+    yv = Y.elem(obsIdx);
+    setVeFloor();
+  }
+
+  // Takes Ve at a point to completeVe of it. The likelihood and the factors
+  // already worked out at the point do not change.
+  void setCompleteVe(MvMkPoint& pt) const{
+    if(!partial) return;
+    pt.V[k] = completeVe(pt.V[k]);
+    pt.Lf[k] = lowerChol(pt.V[k]);
+  }
+
+  // The sum over the records two traits share of the elements of M, a square
+  // matrix of the recorded values, that pair the record's two values. f is
+  // called with the row and column of each, in the order of the records,
+  // which obs lists in increasing order.
+  template<class F>
+  void eachShared(arma::uword a, arma::uword b, F f) const{
+    const arma::uvec& oa = obs[a];
+    const arma::uvec& ob = obs[b];
+    arma::uword i = 0, j = 0;
+    while( (i<oa.n_elem) && (j<ob.n_elem) ){
+      if(oa(i)<ob(j)){
+        ++i;
+      }else if(ob(j)<oa(i)){
+        ++j;
+      }else{
+        f(obsStart(a)+i, obsStart(b)+j);
+        ++i;
+        ++j;
+      }
+    }
   }
 
   // The factor of a block of the design in the trait dimension: the identity
@@ -1452,23 +2241,46 @@ private:
 
   bool evaluateRecord(MvMkPoint& pt) const{
     pt.ok = false;
-    arma::mat V(N, N, arma::fill::zeros);
+    // Only the blocks on and below the diagonal of V are filled, in place,
+    // and V is factored in place from its lower triangle, as C is on the
+    // coefficient side. Block (a,b) is the n by n matrix
+    // sum_i Vu_i(a,b)*G_i + Ve(a,b)*I.
+    // With missing records it is that matrix's rows and columns for the
+    // records of the two traits.
+    arma::mat V(N, N, arma::fill::none);
     for(arma::uword a=0; a<nT; ++a){
-      for(arma::uword b=0; b<nT; ++b){
-        arma::mat blk(n, n, arma::fill::zeros);
-        blk.diag().fill(pt.V[k](a,b));
+      for(arma::uword b=0; b<=a; ++b){
+        if(partial){
+          auto blk = V.submat(obsStart(a), obsStart(b),
+                              obsStart(a)+obs[a].n_elem-1,
+                              obsStart(b)+obs[b].n_elem-1);
+          blk.zeros();
+          for(arma::uword i=0; i<k; ++i){
+            if(held(i)) continue;
+            blk += pt.V[i](a,b)*G(i).submat(obs[a], obs[b]);
+          }
+          const double ve = pt.V[k](a,b);
+          eachShared(a, b, [&](arma::uword r, arma::uword c){
+            V(r,c) += ve;
+          });
+          continue;
+        }
+        auto blk = V.submat(a*n, b*n, a*n+n-1, b*n+n-1);
+        blk.zeros();
         for(arma::uword i=0; i<k; ++i){
           if(held(i)) continue;
           blk += pt.V[i](a,b)*G(i);
         }
-        V.submat(a*n, b*n, a*n+n-1, b*n+n-1) = blk;
+        for(arma::uword j=0; j<n; ++j){
+          V(a*n+j, b*n+j) += pt.V[k](a,b);
+        }
       }
     }
-    V = 0.5*(V+V.t()); // rounding only
-    if(!arma::chol(pt.Lv, V, "lower")){
+    if(!cholLowerInPlace(V)){
+      pt.failure = "V is not positive definite on the record side";
       return false;
     }
-    V.reset();
+    pt.Lv = std::move(V);
     double logDetV = 2.0*arma::accu(arma::log(pt.Lv.diag()));
     const arma::solve_opts::opts fast = arma::solve_opts::fast;
     arma::mat Q = arma::solve(arma::trimatl(pt.Lv), Xf, fast);
@@ -1477,16 +2289,25 @@ private:
     AA = 0.5*(AA+AA.t()); // rounding only
     double logDetA;
     if(!invAndLogDet(pt.Ainv, logDetA, AA)){
+      pt.failure = "X'*V^-1*X is not positive definite on the record side";
       return false;
     }
     arma::vec r = z - Q*(pt.Ainv*(Q.t()*z));
     arma::vec Py = arma::solve(arma::trimatu(pt.Lv.t()), r, fast);
     pt.VinvX = arma::solve(arma::trimatu(pt.Lv.t()), Q, fast);
-    pt.A = arma::reshape(Py, n, nT);
+    if(partial){
+      pt.A.zeros(n, nT);
+      pt.A.elem(obsIdx) = Py;
+    }else{
+      pt.A = arma::reshape(Py, n, nT);
+    }
     double yPy = arma::dot(r, r);
-    pt.LL = -0.5*(double(N-p*nT)*std::log(2.0*arma::datum::pi) + logDetV +
+    pt.LL = -0.5*(double(N-nFixed())*std::log(2.0*arma::datum::pi) + logDetV +
       logDetA + yPy);
     pt.ok = std::isfinite(pt.LL);
+    if(!pt.ok){
+      pt.failure = "the log-likelihood is not finite on the record side";
+    }
     return pt.ok;
   }
 
@@ -1495,12 +2316,8 @@ private:
     const arma::uword nTot = (k+1)*nPar;
     score.zeros(nTot);
     arma::mat P;
-    {
-      arma::mat Linv;
-      if(!arma::inv(Linv, arma::trimatl(pt.Lv))){
-        Rcpp::stop("could not invert the Cholesky factor of V");
-      }
-      P = Linv.t()*Linv;
+    if(!cholInverse(P, pt.Lv)){
+      Rcpp::stop("could not invert the Cholesky factor of V");
     }
     P -= pt.VinvX*pt.Ainv*pt.VinvX.t();
     P = 0.5*(P+P.t()); // rounding only
@@ -1512,8 +2329,19 @@ private:
       for(arma::uword q=0; q<nPar; ++q){
         arma::uword a = rowIdx(q), b = colIdx(q);
         double quad = (a==b) ? AGA(a,a) : AGA(a,b)+AGA(b,a);
-        double tr;
-        if(g<k){
+        double tr = 0.0;
+        if(partial){
+          if(g<k){
+            tr = arma::accu(P.submat(obsStart(a), obsStart(b),
+                                     obsStart(a)+obs[a].n_elem-1,
+                                     obsStart(b)+obs[b].n_elem-1)%
+                              G(g).submat(obs[a], obs[b]));
+          }else{
+            eachShared(a, b, [&](arma::uword r, arma::uword c){
+              tr += P(r,c);
+            });
+          }
+        }else if(g<k){
           tr = arma::accu(P.submat(a*n, b*n, a*n+n-1, b*n+n-1)%G(g));
         }else{
           tr = arma::trace(P.submat(a*n, b*n, a*n+n-1, b*n+n-1));
@@ -1522,7 +2350,12 @@ private:
           tr *= 2.0;
         }
         score(g*nPar+q) = 0.5*(quad - tr);
-        Wv.col(g*nPar+q) = arma::vectorise(GA*unitMatrix(a, b));
+        arma::vec wv = arma::vectorise(GA*unitMatrix(a, b));
+        if(partial){
+          Wv.col(g*nPar+q) = wv.elem(obsIdx);
+        }else{
+          Wv.col(g*nPar+q) = wv;
+        }
       }
     }
     AI = 0.5*(Wv.t()*(P*Wv));
@@ -1533,38 +2366,53 @@ private:
     pt.ok = false;
     arma::mat Le;
     if(!arma::chol(Le, pt.V[k], "lower")){
+      pt.failure = "Ve is not positive definite on the coefficient side";
       return false;
     }
     arma::mat LeInv;
     if(!arma::inv(LeInv, arma::trimatl(Le))){
+      pt.failure = "Ve cannot be inverted on the coefficient side";
       return false;
     }
     pt.VeInv = LeInv.t()*LeInv;
     double logDetVe = 2.0*arma::accu(arma::log(Le.diag()));
     const arma::uword nC = nT*nCoef;
-    arma::mat C(nC, nC);
+    // Only the lower triangle of C is filled, because potrf reads no other,
+    // and C is factored in place. The block of segments r and s is
+    // (L_r'*Ve^-1*L_s) (x) T_r'*T_s, written one trait pair at a time. In a
+    // block of segments with s<r every trait pair is below the diagonal of C,
+    // and in one with s equal to r the pairs with u<t are, while those with u
+    // equal to t lie on it. Filling and symmetrizing the whole matrix and
+    // then copying it into a factor cost as much as the factorization itself.
+    // Every element below the diagonal is written, so C is not zeroed first.
+    arma::mat C(nC, nC, arma::fill::none);
     for(arma::uword r=0; r<nSeg; ++r){
+      if(segLen(r)==0) continue;
       arma::mat Lr = segFactor(pt, r);
-      for(arma::uword s=0; s<nSeg; ++s){
-        if( (segLen(r)==0) || (segLen(s)==0) ) continue;
-        arma::mat Ls = segFactor(pt, s);
-        arma::mat blk = arma::kron(Lr.t()*pt.VeInv*Ls,
-                                   TtT.submat(segStart(r), segStart(s),
-                                              segStart(r)+segLen(r)-1,
-                                              segStart(s)+segLen(s)-1));
-        C.submat(nT*segStart(r), nT*segStart(s),
-                 nT*segStart(r)+nT*segLen(r)-1,
-                 nT*segStart(s)+nT*segLen(s)-1) = blk;
+      for(arma::uword s=0; s<=r; ++s){
+        if(segLen(s)==0) continue;
+        arma::mat Frs = Lr.t()*pt.VeInv*segFactor(pt, s);
+        const arma::uword lr = segLen(r), ls = segLen(s);
+        for(arma::uword t=0; t<nT; ++t){
+          arma::uword r0 = nT*segStart(r)+t*lr;
+          for(arma::uword u=0; u<nT; ++u){
+            if( (s==r) && (u>t) ) continue;
+            arma::uword s0 = nT*segStart(s)+u*ls;
+            C.submat(r0, s0, r0+lr-1, s0+ls-1) =
+              Frs(t,u)*TtT.submat(segStart(r), segStart(s),
+                                  segStart(r)+lr-1, segStart(s)+ls-1);
+          }
+        }
       }
     }
     for(arma::uword j=nT*p; j<nC; ++j){
       C(j,j) += 1.0;
     }
-    C = 0.5*(C+C.t()); // rounding only
-    if(!arma::chol(pt.Lc, C, "lower")){
+    if(!cholLowerInPlace(C)){
+      pt.failure = "C is not positive definite on the coefficient side";
       return false;
     }
-    C.reset();
+    pt.Lc = std::move(C);
     double logDetC = 2.0*arma::accu(arma::log(pt.Lc.diag()));
     arma::vec rhs(nC);
     for(arma::uword r=0; r<nSeg; ++r){
@@ -1590,6 +2438,9 @@ private:
     pt.LL = -0.5*(double(N-p*nT)*std::log(2.0*arma::datum::pi) +
       double(n)*logDetVe + logDetC + yPy);
     pt.ok = std::isfinite(pt.LL);
+    if(!pt.ok){
+      pt.failure = "the log-likelihood is not finite on the coefficient side";
+    }
     return pt.ok;
   }
 
@@ -1606,18 +2457,47 @@ private:
     return out;
   }
 
-  // W'*vec(Z) for an n by t matrix Z, segment by segment vec(T_r'*Z*L_r)
-  arma::vec crossW(const MvMkPoint& pt, const arma::mat& Z) const{
-    arma::vec out(nT*nCoef);
+  // W'*vec(Z_j) for each n by t matrix Z_j held side by side in Zs, one
+  // column of the result per Z_j, segment by segment vec(T_r'*Z_j*L_r). T_r'
+  // is applied to every Z_j in one product, so T is read once per segment
+  // rather than once per Z_j.
+  arma::mat crossWMany(const MvMkPoint& pt, const arma::mat& Zs) const{
+    const arma::uword J = Zs.n_cols/nT;
+    arma::mat out(nT*nCoef, J);
     for(arma::uword r=0; r<nSeg; ++r){
       arma::uword len = segLen(r);
       if(len==0) continue;
-      arma::mat blk = T.cols(segStart(r), segStart(r)+len-1).t()*Z*
-        segFactor(pt, r);
-      out.subvec(nT*segStart(r), nT*segStart(r)+nT*len-1) =
-        arma::vectorise(blk);
+      arma::mat TZ = T.cols(segStart(r), segStart(r)+len-1).t()*Zs;
+      arma::mat Lr = segFactor(pt, r);
+      for(arma::uword j=0; j<J; ++j){
+        out.col(j).subvec(nT*segStart(r), nT*segStart(r)+nT*len-1) =
+          arma::vectorise(TZ.cols(j*nT, j*nT+nT-1)*Lr);
+      }
     }
     return out;
+  }
+
+  // W*s_j as n by t matrices side by side in out, which must already be n by
+  // t*J, one for each column s_j of Ss, sum_r T_r*S_rj*L_r', with T_r
+  // applied to every s_j in one product. out is written in place, so that a
+  // caller can pass a view of memory it already holds.
+  void multWMany(const MvMkPoint& pt, const arma::mat& Ss,
+                 arma::mat& out) const{
+    const arma::uword J = Ss.n_cols;
+    out.zeros();
+    for(arma::uword r=0; r<nSeg; ++r){
+      arma::uword len = segLen(r);
+      if(len==0) continue;
+      arma::uword off = nT*segStart(r);
+      arma::mat Lr = segFactor(pt, r);
+      arma::mat SL(len, nT*J);
+      for(arma::uword j=0; j<J; ++j){
+        arma::mat S = arma::reshape(Ss.col(j).subvec(off, off+nT*len-1),
+                                    len, nT);
+        SL.cols(j*nT, j*nT+nT-1) = S*Lr.t();
+      }
+      out += T.cols(segStart(r), segStart(r)+len-1)*SL;
+    }
   }
 
   void derivativesCoefficient(const MvMkPoint& pt, arma::vec& score,
@@ -1625,12 +2505,8 @@ private:
     const arma::uword nTot = (k+1)*nPar;
     score.zeros(nTot);
     arma::mat Cinv;
-    {
-      arma::mat Linv;
-      if(!arma::inv(Linv, arma::trimatl(pt.Lc))){
-        Rcpp::stop("could not invert the Cholesky factor of C");
-      }
-      Cinv = Linv.t()*Linv;
+    if(!cholInverse(Cinv, pt.Lc)){
+      Rcpp::stop("could not invert the Cholesky factor of C");
     }
     arma::mat Wv(N, nTot, arma::fill::zeros);
     for(arma::uword g=0; g<=k; ++g){
@@ -1684,26 +2560,76 @@ private:
         Wv.col(g*nPar+q) = arma::vectorise(GA*E);
       }
     }
-    // P*w = R^-1*(w - W*C^-1*W'*R^-1*w), column by column
-    arma::mat PW(N, nTot, arma::fill::zeros);
+    // P*w = R^-1*(w - W*C^-1*W'*R^-1*w), for every working variate at once.
+    // Taken one at a time, each would read all of C^-1 and T, which costs
+    // more than the arithmetic; together they make one product with C^-1 and
+    // one with T per segment each way.
+    //
+    // Only Wv and PW are held with a row per record and trait, as
+    // RRBLUPMemUse counts them, since with many traits those two can be the
+    // largest matrices of the fit. A column of either is vec of an n by t
+    // matrix, so the memory of all of them is also n by t*nTot with the
+    // matrices side by side, and Wm and Pm view it that way without a copy.
+    // PW holds R^-1*w, then W*C^-1*W'*R^-1*w, then P*w, in place. A variate
+    // of a held term is zero, and so is its product with P.
+    arma::mat Wm(Wv.memptr(), n, nT*nTot, false, true);
+    arma::mat PW(N, nTot);
+    arma::mat Pm(PW.memptr(), n, nT*nTot, false, true);
     for(arma::uword j=0; j<nTot; ++j){
-      if(!arma::any(Wv.col(j))) continue;
-      arma::mat Wm = arma::reshape(Wv.col(j), n, nT);
-      arma::mat RW = Wm*pt.VeInv;
-      arma::vec x = Cinv*crossW(pt, RW);
-      PW.col(j) = arma::vectorise((Wm - multW(pt, x))*pt.VeInv);
+      Pm.cols(j*nT, j*nT+nT-1) = Wm.cols(j*nT, j*nT+nT-1)*pt.VeInv;
+    }
+    arma::mat Xs = Cinv*crossWMany(pt, Pm);
+    multWMany(pt, Xs, Pm);
+    Xs.reset();
+    for(arma::uword j=0; j<nTot; ++j){
+      Pm.cols(j*nT, j*nT+nT-1) =
+        (Wm.cols(j*nT, j*nT+nT-1) - Pm.cols(j*nT, j*nT+nT-1))*pt.VeInv;
     }
     AI = 0.5*(Wv.t()*PW);
     AI = 0.5*(AI+AI.t()); // rounding only
   }
 };
 
+// Chooses the side with missing records, for c coefficients over every trait.
+//
+// With N recorded values and p patterns of recorded traits, an iteration of
+// the record side costs about N^3 and one of the coefficient side about
+// c^3+70*p*c^2, in the same units. The second part is the passes over
+// matrices of that size that build the equations and their traces pattern by
+// pattern; they do little arithmetic, but memory is slow. Both expressions
+// were fitted to timings with about 2,000 recorded values, 2, 3 and 5 traits,
+// 1 to 3 terms and 2 to 31 patterns. The two sides took the same time at c
+// equal to N with few patterns and at about three quarters of it with 31.
+bool usePartialCoefficient(const arma::mat& Y, arma::uword c){
+  std::vector<std::vector<bool>> seen;
+  double nVal = 0.0;
+  for(arma::uword i=0; i<Y.n_rows; ++i){
+    std::vector<bool> has(Y.n_cols);
+    bool any = false;
+    for(arma::uword j=0; j<Y.n_cols; ++j){
+      has[j] = std::isfinite(Y(i,j));
+      if(has[j]){
+        any = true;
+        nVal += 1.0;
+      }
+    }
+    if(any && (std::find(seen.begin(), seen.end(), has)==seen.end())){
+      seen.push_back(has);
+    }
+  }
+  const double dc = double(c);
+  return dc*dc*dc+70.0*double(seen.size())*dc*dc < nVal*nVal*nVal;
+}
+
 // Fits the multiple trait RR-BLUP form of the multikernel model, on the side
-// requested as in fitMultiKernel. The inputs must already have been checked.
+// requested as in fitMultiKernel, with REML started from start when it is
+// given, see MvMultiKernelREML::fit. The inputs must already have been
+// checked.
 Rcpp::List fitMultiKernelMV(const arma::mat& Y, const arma::mat& X,
                             const arma::field<arma::mat>& Mlist,
                             int maxIter, double tol, int sideRequest,
-                            const char* name, bool reportSide){
+                            const char* name, bool reportSide,
+                            const std::vector<arma::mat>* start=nullptr){
   const arma::uword n = Y.n_rows;
   const arma::uword nT = Y.n_cols;
   const arma::uword k = Mlist.n_elem;
@@ -1712,6 +2638,13 @@ Rcpp::List fitMultiKernelMV(const arma::mat& Y, const arma::mat& X,
     side = Side::record;
   }else if(sideRequest==2){
     side = Side::coefficient;
+  }else if(!Y.is_finite()){
+    arma::uword c = X.n_cols;
+    for(arma::uword i=0; i<k; ++i){
+      c += Mlist(i).n_cols;
+    }
+    side = usePartialCoefficient(Y, c*nT) ? Side::coefficient :
+      Side::record;
   }else{
     // The costs of useCoefficientSide with the records, the coefficients and
     // the parameters of the multiple trait model
@@ -1724,7 +2657,7 @@ Rcpp::List fitMultiKernelMV(const arma::mat& Y, const arma::mat& X,
   }
   MvMultiKernelREML reml(Y, X, side, Mlist);
   MvMkPoint pt;
-  int iter = reml.fit(pt, maxIter, tol, name);
+  int iter = reml.fit(pt, maxIter, tol, name, start);
 
   // Back to the units of the traits and of the markers. With D = diag(sd),
   // the covariance matrices are D*V*D, divided for a term by the mean
@@ -1737,11 +2670,8 @@ Rcpp::List fitMultiKernelMV(const arma::mat& Y, const arma::mat& X,
     u[i] = Rcpp::wrap(arma::mat(reml.blupScaled(pt, i)*D/std::sqrt(s)));
   }
   arma::mat Ve = D*pt.V[k]*D;
-  arma::mat beta = fixedEffectsFromBasis(reml.fd, reml.betaBasis(pt)*D+reml.B0,
-                                         X.n_cols);
-  double p = double(reml.fd.Q.n_cols);
-  double LL = pt.LL - (double(n)-p)*arma::accu(arma::log(reml.ts.sd)) -
-    double(nT)*reml.fd.logDetR;
+  arma::mat beta = reml.fixedEffects(pt, X.n_cols);
+  double LL = pt.LL + reml.scaleLL();
   Rcpp::List out = Rcpp::List::create(Rcpp::Named("Vu")=Vu,
                                       Rcpp::Named("Ve")=Ve,
                                       Rcpp::Named("beta")=beta,
@@ -1754,14 +2684,43 @@ Rcpp::List fitMultiKernelMV(const arma::mat& Y, const arma::mat& X,
   return out;
 }
 
-// The checks of checkResponse for a response with any number of columns
+// Fits the multiple trait form of solveMKM. Each K_i is factored as F_i*F_i',
+// which makes it the RR-BLUP form with Z_i*F_i in the place of the markers,
+// and the BLUPs are F_i times the effects of that form. The inputs must
+// already have been checked.
+Rcpp::List fitKernelsMV(const arma::mat& Y, const arma::mat& X,
+                        const arma::field<arma::mat>& Zlist,
+                        const arma::field<arma::mat>& Klist, int maxIter,
+                        double tol, int sideRequest, const char* name,
+                        bool reportSide){
+  const arma::uword k = Zlist.n_elem;
+  arma::field<arma::mat> F(k), M(k);
+  for(arma::uword i=0; i<k; ++i){
+    F(i) = kernelFactor(0.5*(Klist(i)+Klist(i).t()), name);
+    arma::uvec lev;
+    M(i) = incidenceLevels(Zlist(i), lev) ? arma::mat(F(i).rows(lev)) :
+      arma::mat(Zlist(i)*F(i));
+  }
+  Rcpp::List ans = fitMultiKernelMV(Y, X, M, maxIter, tol, sideRequest, name,
+                                    reportSide);
+  Rcpp::List u = ans["u"];
+  for(arma::uword i=0; i<k; ++i){
+    arma::mat a = Rcpp::as<arma::mat>(u[i]);
+    u[i] = Rcpp::wrap(arma::mat(F(i)*a));
+  }
+  ans["u"] = u;
+  return ans;
+}
+
+// The checks of checkResponse for a response with any number of columns, in
+// which some values can be missing
 void checkResponseMV(const arma::mat& Y, const arma::mat& X, const char* name){
   if(X.n_rows!=Y.n_rows){
     Rcpp::stop("%s: X and y must have the same number of rows", name);
   }
-  if(!Y.is_finite() || !X.is_finite()){
-    Rcpp::stop("%s: y and X must not contain missing or infinite values",
-               name);
+  if(Y.has_inf() || !X.is_finite()){
+    Rcpp::stop("%s: y must not contain infinite values, and X must not "
+                 "contain missing or infinite values", name);
   }
 }
 
@@ -1809,6 +2768,44 @@ Rcpp::List remlMultiKernelGram(const arma::mat& Y, const arma::mat& X,
                             Rcpp::Named("iter")=iter);
 }
 
+// The models of solveRRBLUPMV and solveMVM when some traits are missing on
+// some records, which the rotation they use does not allow for. They are the
+// multiple trait multikernel model with a single term, with the markers M, or
+// with the design M and kernel K when K is given. The result is laid out as
+// theirs is. VuStart and VeStart, when given, are values to start REML from.
+// Used in mmeMultiTrait.cpp and mmeFastMK.cpp.
+Rcpp::List solvePartialMV(const arma::mat& Y, const arma::mat& X,
+                          const arma::mat& M, const arma::mat* K,
+                          int maxIter, double tol, const arma::mat* VuStart,
+                          const arma::mat* VeStart, const char* name){
+  checkResponseMV(Y, X, name);
+  arma::field<arma::mat> Mlist(1);
+  Mlist(0) = M;
+  Rcpp::List ans;
+  if(K!=nullptr){
+    arma::field<arma::mat> Klist(1);
+    Klist(0) = *K;
+    checkZKlist(Y, Mlist, Klist, name);
+    ans = fitKernelsMV(Y, X, Mlist, Klist, maxIter, tol, 0, name, false);
+  }else{
+    checkMlist(Y, Mlist, name);
+    std::vector<arma::mat> start;
+    if( (VuStart!=nullptr) && (VeStart!=nullptr) ){
+      start.push_back(*VuStart);
+      start.push_back(*VeStart);
+    }
+    ans = fitMultiKernelMV(Y, X, Mlist, maxIter, tol, 0, name, false,
+                           start.empty() ? nullptr : &start);
+  }
+  Rcpp::List Vu = ans["Vu"], u = ans["u"];
+  return Rcpp::List::create(Rcpp::Named("Vu")=Vu[0],
+                            Rcpp::Named("Ve")=ans["Ve"],
+                            Rcpp::Named("beta")=ans["beta"],
+                            Rcpp::Named("u")=u[0],
+                            Rcpp::Named("LL")=ans["LL"],
+                            Rcpp::Named("iter")=ans["iter"]);
+}
+
 // Fits either form of the multikernel model on a chosen side, for testing.
 // side is 0 to choose automatically, 1 for the record side and 2 for the
 // coefficient side, and the side used is returned as an extra element.
@@ -1823,6 +2820,11 @@ Rcpp::List solveMultiKernel(const arma::mat& y, const arma::mat& X,
     checkMlist(y, Zlist, name);
     return fitMultiKernelMV(y, X, Zlist, maxIter, tol, side, name, true);
   }
+  if(y.n_cols>1){
+    checkResponseMV(y, X, name);
+    checkZKlist(y, Zlist, Klist, name);
+    return fitKernelsMV(y, X, Zlist, Klist, maxIter, tol, side, name, true);
+  }
   checkResponse(y, X, name);
   if(rrForm){
     checkMlist(y, Zlist, name);
@@ -1832,6 +2834,11 @@ Rcpp::List solveMultiKernel(const arma::mat& y, const arma::mat& X,
   return fitMultiKernel(y, X, Zlist, Klist, rrForm, maxIter, tol, side,
                         name, true);
 }
+
+// Defined below
+Rcpp::List solveRRBLUPMKFixed(const arma::mat& y, const arma::mat& X,
+                              const arma::field<arma::mat>& Mlist,
+                              const arma::vec& theta);
 
 //' @title Solve Multikernel RR-BLUP
 //'
@@ -1864,23 +2871,38 @@ Rcpp::List solveMultiKernel(const arma::mat& y, const arma::mat& X,
 //' components are both below 1e-6, and a warning is given if
 //' \code{maxIter} is reached first.
 //'
-//' The multiple trait model needs every trait recorded on every record. Its
+//' In the multiple trait model, \code{y} can contain missing values. Every
+//' recorded value is then used, each trait's fixed effects are fitted to its
+//' own records, and the covariance in \code{Ve} of two traits never recorded
+//' together, which the likelihood does not depend on, is set to the value
+//' that gives \code{Ve} the largest determinant. The model's
 //' covariance matrices start with half of each trait's residual variance from
 //' the least squares fit assigned to the error and half shared equally among
 //' the random terms, with the correlation among the least squares residuals
-//' for every matrix. Five EM iterations follow, and then Newton steps in the
-//' Cholesky factors of the covariance matrices, as described for
+//' for every matrix. Each iteration takes a Newton step in the Cholesky
+//' factors of the covariance matrices, as described for
 //' \code{\link{solveRRBLUPMV}}, which keeps every matrix positive
-//' semidefinite. Iteration stops when the restricted log-likelihood changes
-//' by less than 1e-6.
+//' semidefinite. Unlike \code{\link{solveRRBLUPMV}}, it starts with no EM
+//' iterations, and an EM step is taken only when halving a Newton step does
+//' not keep the likelihood from falling. Iteration stops when the restricted
+//' log-likelihood changes by less than 1e-6.
+//'
+//' When \code{Vu} and \code{Ve} are supplied, nothing is estimated: the fixed
+//' effects and marker effects are those of the model with these variance
+//' components, and \code{maxIter} is not used.
 //'
 //' @param y a matrix with n rows and 1 column, or one column per trait for a
-//' multiple trait model
+//' multiple trait model. It can contain missing values only in a multiple
+//' trait model.
 //' @param X a matrix with n rows and x columns. Columns that are linearly
 //' dependent on the others are dropped and get a fixed effect of zero. An
 //' intercept, a column whose values are all the same, is always kept.
 //' @param Mlist a list of M matrices
 //' @param maxIter maximum number of iterations
+//' @param Vu the variance of the marker effects of each matrix in
+//' \code{Mlist}, to hold fixed rather than estimate. It is supplied together
+//' with Ve, and only for one trait.
+//' @param Ve the error variance to hold fixed; see Vu
 //'
 //' @return A list with the variance components \code{Vu} (one per matrix in
 //' \code{Mlist}) and \code{Ve}, the fixed effects \code{beta}, a list
@@ -1895,6 +2917,8 @@ Rcpp::List solveMultiKernel(const arma::mat& y, const arma::mat& X,
 //' q by q matrix, \code{beta} has one column per trait, and each element of
 //' \code{u} has one column per trait. \code{LL} is then that of
 //' \eqn{y=vec(Y)}, with nq records and p equal to q times the rank of X.
+//' With missing values, it is that of the recorded values, and p is the sum
+//' over the traits of the rank of X on their records.
 //'
 //' @references
 //' \insertAllCited{}
@@ -1912,8 +2936,29 @@ Rcpp::List solveMultiKernel(const arma::mat& y, const arma::mat& X,
 // [[Rcpp::export]]
 Rcpp::List solveRRBLUPMK(const arma::mat& y, const arma::mat& X,
                          const arma::field<arma::mat>& Mlist,
-                         int maxIter=40){
+                         int maxIter=40,
+                         Rcpp::Nullable<Rcpp::NumericVector> Vu=R_NilValue,
+                         Rcpp::Nullable<Rcpp::NumericVector> Ve=R_NilValue){
   const char* name = "solveRRBLUPMK";
+  if(Vu.isNotNull()!=Ve.isNotNull()){
+    Rcpp::stop("%s: supply both Vu and Ve, or neither", name);
+  }
+  if(Vu.isNotNull()){
+    if(y.n_cols>1){
+      Rcpp::stop("%s: Vu and Ve can only be held fixed for one trait", name);
+    }
+    Rcpp::NumericVector vu(Vu), ve(Ve);
+    if( (arma::uword(vu.size())!=Mlist.n_elem) || (ve.size()!=1) ){
+      Rcpp::stop("%s: Vu must have one value for each matrix in Mlist, and Ve "
+                   "one value", name);
+    }
+    arma::vec theta(Mlist.n_elem+1);
+    for(arma::uword i=0; i<Mlist.n_elem; ++i){
+      theta(i) = vu[i];
+    }
+    theta(Mlist.n_elem) = ve[0];
+    return solveRRBLUPMKFixed(y, X, Mlist, theta);
+  }
   if(y.n_cols>1){
     checkResponseMV(y, X, name);
     checkMlist(y, Mlist, name);
@@ -1951,14 +2996,64 @@ Rcpp::List solveRRBLUPMKFixed(const arma::mat& y, const arma::mat& X,
                         false, &theta);
 }
 
+// The RR-BLUP form of the multikernel model, for one trait or several, with
+// REML started from supplied variance components rather than from its own
+// starting values. VuStart holds one nT by nT matrix per term and VeStart
+// the error's, in the units solveRRBLUPMK returns them in. It fits the model
+// solveRRBLUPMK fits, to the same tolerance, so a start changes only how
+// many iterations that takes. Used by the models given an earlier fit to
+// start from outside fast mode.
+Rcpp::List solveRRBLUPMKStart(const arma::mat& y, const arma::mat& X,
+                              const arma::field<arma::mat>& Mlist,
+                              int maxIter,
+                              const arma::field<arma::mat>& VuStart,
+                              const arma::mat& VeStart){
+  const char* name = "the model started from Vu and Ve";
+  const arma::uword k = Mlist.n_elem;
+  const arma::uword nT = y.n_cols;
+  if(VuStart.n_elem!=k){
+    Rcpp::stop("%s: one Vu is needed per term", name);
+  }
+  std::vector<arma::mat> start(k+1);
+  for(arma::uword i=0; i<=k; ++i){
+    const arma::mat& S = (i<k) ? VuStart(i) : VeStart;
+    if( (S.n_rows!=nT) || (S.n_cols!=nT) ){
+      Rcpp::stop("%s: Vu and Ve must be square with one row per trait",
+                 name);
+    }
+    if(!S.is_finite()){
+      Rcpp::stop("%s: Vu and Ve must be finite", name);
+    }
+    start[i] = 0.5*(S+S.t());
+  }
+  arma::field<arma::mat> none;
+  if(nT>1){
+    checkResponseMV(y, X, name);
+    checkMlist(y, Mlist, name);
+    return fitMultiKernelMV(y, X, Mlist, maxIter, rrblupMKTol, 0, name,
+                            false, &start);
+  }
+  checkResponse(y, X, name);
+  checkMlist(y, Mlist, name);
+  arma::vec theta(k+1);
+  for(arma::uword i=0; i<=k; ++i){
+    theta(i) = start[i](0,0);
+  }
+  return fitMultiKernel(y, X, Mlist, none, true, maxIter, rrblupMKTol, 0,
+                        name, false, nullptr, &theta);
+}
+
 //' @title Solve Multikernel Model
 //'
 //' @description
-//' Solves a univariate mixed model with multiple random effects,
+//' Solves a mixed model with multiple random effects,
 //' \eqn{y = X\beta + \sum_i Z_i u_i + e}, where \eqn{u_i} has covariance
 //' \eqn{K_i V_{u_i}} and \eqn{e} has covariance \eqn{I V_e}. The variance
 //' components are estimated by average information REML
-//' \insertCite{gilmour1995Average,johnson1995Restricted}{AlphaSimR}.
+//' \insertCite{gilmour1995Average,johnson1995Restricted}{AlphaSimR}. When
+//' \code{y} has more than one column, a multiple trait model is fitted, in
+//' which each term's effects and the errors have unstructured covariance
+//' matrices among the traits.
 //'
 //' @details
 //' The model is fitted in whichever of two equivalent ways is cheaper. When
@@ -1980,7 +3075,14 @@ Rcpp::List solveRRBLUPMKFixed(const arma::mat& y, const arma::mat& X,
 //' components are both below \code{tol}, and a warning is given if
 //' \code{maxIter} is reached first.
 //'
-//' @param y a matrix with n rows and 1 column
+//' The multiple trait model is fitted as \code{\link{solveRRBLUPMK}} fits it,
+//' with \eqn{Z_i F_i} in the place of the marker matrices, and iteration stops
+//' when the restricted log-likelihood changes by less than \code{tol}. As
+//' there, \code{y} can contain missing values.
+//'
+//' @param y a matrix with n rows and 1 column, or one column per trait for a
+//' multiple trait model. It can contain missing values only in a multiple
+//' trait model.
 //' @param X a matrix with n rows and x columns. Columns that are linearly
 //' dependent on the others are dropped and get a fixed effect of zero. An
 //' intercept, a column whose values are all the same, is always kept.
@@ -1996,17 +3098,28 @@ Rcpp::List solveRRBLUPMKFixed(const arma::mat& y, const arma::mat& X,
 //' \eqn{-\frac{1}{2}[(n-p)\log(2\pi) + \log|V| + \log|X'V^{-1}X| + y'Py]},
 //' where p is the rank of X; it excludes the \eqn{\log|X'X|} term.
 //'
+//' For a multiple trait model, \code{Vu}, \code{Ve}, \code{beta}, \code{u} and
+//' \code{LL} are in the form described for \code{\link{solveRRBLUPMK}}.
+//'
 //' @references
 //' \insertAllCited{}
 //'
 //' @examples
+//' #Two kernels from two sets of markers
 //' set.seed(1)
-//' n = 50
-//' M = matrix(rnorm(n*20), n)
-//' K = tcrossprod(M)/20
-//' y = M%*%rnorm(20, sd=0.3) + rnorm(n)
+//' n = 16
+//' M1 = matrix(rnorm(n*20), n)
+//' M2 = matrix(rnorm(n*20), n)
+//' y = M1%*%rnorm(20, sd=0.3) + M2%*%rnorm(20, sd=0.3) + rnorm(n)
 //' Z = diag(n)
-//' ans = solveMKM(y, matrix(1, n, 1), list(Z, Z), list(K, diag(n)))
+//' K = list(tcrossprod(M1)/20, tcrossprod(M2)/20)
+//' ans = solveMKM(y, matrix(1, n, 1), list(Z, Z), K)
+//' ans$Vu
+//'
+//' #Two traits, the second missing on some records
+//' Y = cbind(y, 0.5*y+rnorm(n))
+//' Y[1:4,2] = NA
+//' ans = solveMKM(Y, matrix(1, n, 1), list(Z, Z), K)
 //' ans$Vu
 //'
 //' @export
@@ -2016,6 +3129,11 @@ Rcpp::List solveMKM(const arma::mat& y, const arma::mat& X,
                     const arma::field<arma::mat>& Klist,
                     int maxIter=40, double tol=1e-4){
   const char* name = "solveMKM";
+  if(y.n_cols>1){
+    checkResponseMV(y, X, name);
+    checkZKlist(y, Zlist, Klist, name);
+    return fitKernelsMV(y, X, Zlist, Klist, maxIter, tol, 0, name, false);
+  }
   checkResponse(y, X, name);
   checkZKlist(y, Zlist, Klist, name);
   return fitMultiKernel(y, X, Zlist, Klist, false, maxIter, tol, 0,

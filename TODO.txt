@@ -1,7 +1,6 @@
-We now have two bib files!?
-
-add nd() for non-additive deviations - should be simple
-
-VarN() then too!?
-
-mention nd and varN in the vignette
+Random number draws, after the next release of dqrng (issue 387):
+- Benchmark dqrng's new normal distribution, and its gamma distribution if it
+  has been added, against our gammaSampler and rnormVec in src/rng.h and
+  src/rng.cpp. Adopt them if they are clearly faster in meiosis. Doing so
+  changes seeded results and needs that dqrng version in LinkingTo, and its
+  distributions need C++20.

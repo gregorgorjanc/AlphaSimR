@@ -1,5 +1,3 @@
-# fmt: skip file
-
 #' @title Merge list of populations
 #'
 #' @description Rapidly merges a list of populations into a
@@ -9,6 +7,14 @@
 #' or a \code{\link{MultiPop-class}}
 #'
 #' @return Returns a \code{\link{Pop-class}}
+#'
+#' @details
+#' To combine many populations, collect them in a list and merge them
+#' with one call to \code{mergePops}, rather than adding them one at a
+#' time with \code{c()} or \code{Reduce(c, popList)}. Each of those
+#' steps copies everything merged so far, so their cost grows with the
+#' square of the number of populations, while a single call copies each
+#' population once.
 #'
 #' @examples
 #' #Create founder haplotypes
@@ -38,6 +44,12 @@ mergePops = function(popList){
   }
 
   popList = Filter(Negate(is.null), popList)
+  # The slots are joined with c(), which would name every id, sex and
+  # parent after the element of a named list, such as the populations of a
+  # named MultiPop, that it came from. The names are kept for the misc
+  # vectors, which have always been named that way.
+  listNames = names(popList)
+  popList = unname(popList)
   if(!all(sapply(popList, isPop))){
     stop("All populations must be a Pop")
   }
@@ -118,6 +130,7 @@ mergePops = function(popList){
         misc = vector("list", length=nMisc[1])
         for(i in seq_len(nMisc[1])){
           miscTmp = lapply(popList, function(x) x@misc[[i]])
+          names(miscTmp) = listNames
           # A named popList would pass its names to do.call as argument
           # names, and an S4 c() method such as the one for Pop then gets
           # no x, so R's default c() returns a list instead.
@@ -190,10 +203,19 @@ mergePops = function(popList){
   if(nTraits>=1){
     gxe = vector("list",length=nTraits)
     for(trait in seq_len(nTraits)){
-      hasGxe = any(vapply(popList[contrib],
-                          function(x) !is.null(x@gxe[[trait]]),
-                          logical(1)))
-      if(hasGxe){
+      hasGxe = vapply(popList[contrib],
+                      function(x) !is.null(x@gxe[[trait]]),
+                      logical(1))
+      # Populations of one simulation agree on which traits have GxE
+      # effects, unless a trait was switched after they were made, so a mix
+      # means populations that do not belong together. Joining them would
+      # give a gxe slot shorter than the population.
+      if(any(hasGxe) && !all(hasGxe)){
+        stop("trait ", trait, " has GxE effects in some populations but ",
+             "not in others; were they made with different SimParams, or ",
+             "before and after a trait was switched?")
+      }
+      if(any(hasGxe)){
         tmp = lapply(popList,function(x) x@gxe[[trait]])
         tmp = do.call("c",tmp)
         gxe[[trait]] = tmp
@@ -204,13 +226,25 @@ mergePops = function(popList){
   }
 
   #geno
-  nBin = as.integer(nLoci%/%8L + (nLoci%%8L > 0L))
-  geno = mergeMultGeno(popList,nInd=nInd,nBin=nBin,ploidy=ploidy)
-  dim(geno) = NULL # Account for matrix bug in RcppArmadillo
+  isKeys = vapply(popList, function(x) .isGenomeKeys(x@geno), logical(1))
+  if(all(isKeys)){
+    # Populations stored by founder haplotype keep only keys, which are
+    # joined like any other per-individual slot. Whether they belong to
+    # one SimParam is checked when their genotypes are read, since no
+    # SimParam is at hand here.
+    geno = .mergeGenomeKeys(lapply(popList, function(x) x@geno))
+  }else if(any(isKeys)){
+    stop("populations stored by founder haplotype cannot be merged with ",
+         "populations that hold their own genotypes")
+  }else{
+    nBin = as.integer(nLoci%/%8L + (nLoci%%8L > 0L))
+    geno = mergeMultGeno(popList,nInd=nInd,nBin=nBin,ploidy=ploidy)
+    dim(geno) = NULL # Account for matrix bug in RcppArmadillo
+  }
 
   #wrap it all up into a Pop
   nInd = sum(nInd)
-  return(new("Pop",
+  return(.buildPop("Pop",
              nInd=nInd,
              nChr=nChr,
              ploidy=ploidy,
@@ -266,9 +300,12 @@ mergePops = function(popList){
 #' flattening. This is useful when you want to track the source of flattened
 #' populations through their hierarchical names. The default \code{"auto"} mode
 #' is conservative: names are kept only when they are meaningful (all present
-#' and unique). Use \code{"concatenate"} to always build hierarchical names
-#' (when possible), \code{"force"} to guarantee names with uniqueness enforcement,
-#' or \code{"none"} to explicitly discard all names.
+#' and unique); missing names are not replaced with positional names. Use
+#' \code{"concatenate"} to prefix names with their parent names, labeling
+#' an element without a name by its position and replacing duplicated
+#' names within a child by positions, \code{"force"} to guarantee names
+#' with uniqueness enforcement, or
+#' \code{"none"} to explicitly discard all names.
 #'
 #' @return If \code{x} is a \code{\link{Pop-class}}, the same \code{x}
 #' object is returned. Otherwise a \code{\link{MultiPop-class}} is returned
@@ -323,120 +360,213 @@ flattenMultiPop = function(x, level = 1, preserveNames = "auto") {
   if (!isMultiPop(x)) {
     stop("x must be a Pop or a MultiPop")
   }
-  if (!is.numeric(level) || length(level) != 1L || is.na(level) ||
-      !is.finite(level) || level != trunc(level) ||
-      abs(level) > .Machine$integer.max) {
-    stop("`level` must be a single non-NA integer value.")
-  }
+  .checkLevel(level)
 
+  result = .flattenMultiPop(
+    x = x,
+    level = level,
+    preserveNames = preserveNames
+  )
+
+  # The recursive helper deliberately does not validate intermediate objects.
+  validObject(result)
+  return(result)
+}
+
+#' Recursively flatten a MultiPop to the requested level without validation.
+#'
+#' @description
+#' Recursively flatten a \code{\link{MultiPop-class}} object into a shallower
+#' \code{MultiPop} containing only \code{\link{Pop-class}} objects
+#' down to a requested level without validation.
+#' 
+#' @param x A \code{\link{MultiPop-class}} object.
+#' @param level Integer scalar specifying how many levels to preserve.
+#' @param preserveNames Character scalar controlling name preservation.
+#' 
+#' @keywords internal
+.flattenMultiPop = function(x, level, preserveNames) {
   if (level > 1L) {
     for (i in seq_along(x@pops)) {
       if (isMultiPop(x@pops[[i]])) {
-        x@pops[[i]] = flattenMultiPop(
-          x@pops[[i]],
+        x@pops[[i]] = .flattenMultiPop(
+          x = x@pops[[i]],
           level = level - 1L,
           preserveNames = preserveNames
         )
       }
     }
-    validObject(x)
     return(x)
   }
-  flatPopList = .flattenMultiPop(x, preserveNames = preserveNames)
-  multiPop = do.call(newMultiPop, flatPopList)
-  validObject(multiPop)
-  return(multiPop)
-}
 
-#' Helper function to recursively extract Pop objects from a MultiPop
-#'
-#' @param mp \code{\link{MultiPop-class}} object
-#' @param preserveNames how names are handled when flattening; see
-#'   \code{\link{flattenMultiPop}}
-#'
-#' @keywords internal
-.flattenMultiPop = function(mp, preserveNames = "auto") {
-  preserveNames = match.arg(
-    arg = preserveNames,
-    choices = c("auto", "concatenate", "force", "none")
-  )
-
-  if (.depthMultiPop(mp) == 1L) {
-    res = mp@pops
+  # A single-level MultiPop is already flat. Preserve the existing fast path
+  # and its name behavior.
+  if (all(vapply(x@pops, isPop, logical(1)))) {
+    flatPopList = x@pops
     if (preserveNames == "none") {
-      names(res) = NULL
+      names(flatPopList) = NULL
     }
-    return(res)
+    result = new("MultiPop")
+    result@pops = flatPopList
+    return(result)
   }
 
+  # Count leaf Pop objects before allocating the output vectors.
+  nPop = .flattenMultiPopCount(x)
+
+  # Use an environment so recursive calls update the same preallocated
+  # objects without repeatedly copying them under R's copy-on-modify rules.
+  state = new.env(parent = emptyenv())
+  state$pos = 0L
+  state$pops = vector("list", nPop)
+  state$names = rep(NA_character_, nPop)
+
+  info = .flattenMultiPopFill(
+    mp = x,
+    preserveNames = preserveNames,
+    state = state
+  )
+
+  flatPopList = state$pops
+
+  if (preserveNames == "none") {
+    names(flatPopList) = NULL
+  } else if (preserveNames == "force") {
+    names(flatPopList) = state$names
+  } else if (info$namesValid) {
+    names(flatPopList) = state$names
+  } else {
+    names(flatPopList) = NULL
+  }
+
+  result = new("MultiPop")
+  result@pops = flatPopList
+  return(result)
+}
+
+#' Count the number of leaf Pop objects in a MultiPop hierarchy.
+#'
+#' @param mp MultiPop object
+#' 
+#' @return Integer number of leaf Pop objects
+#' 
+#' @keywords internal
+.flattenMultiPopCount = function(mp) {
+  count = 0L
+  for (item in mp@pops) {
+    if (isPop(item)) {
+      count = count + 1L
+    } else {
+      count = count + .flattenMultiPopCount(item)
+    }
+  }
+  return(count)
+}
+
+#' Fill a preallocated flattening result.
+#'
+#' The returned \code{namesValid} value describes whether this subtree has a
+#' complete and unique name vector under the requested naming mode. The value
+#' is needed because the existing "auto" behavior drops names for an invalid
+#' child subtree, while "concatenate" and "force" can synthesize names for it.
+#'
+#' @param mp MultiPop object
+#' @param preserveNames name preservation mode
+#' @param state environment containing preallocated output vectors
+#' 
+#' @return A list containing the subtree name validity
+#' 
+#' @keywords internal
+.flattenMultiPopFill = function(mp, preserveNames, state) {
+  start = state$pos + 1L
   nm = names(mp@pops)
-  popList = list()
-  nameVec = character()
 
   for (i in seq_along(mp@pops)) {
     item = mp@pops[[i]]
-    label = if (!is.null(nm) && nzchar(nm[i])) nm[i] else as.character(i)
+
+    # A missing name is NA or "", as an unnamed element of a partly named
+    # list has "" for its name. "auto" leaves it missing, so that names are
+    # kept only when all of them were given, while "concatenate" and "force"
+    # build names, so they label the element by its position. Using NA or ""
+    # there would give names such as "NA_1" or "_1".
+    hasName = !is.null(nm) && !is.na(nm[i]) && nzchar(nm[i])
+    label = if (hasName) {
+      nm[i]
+    } else if (preserveNames %in% c("concatenate", "force")) {
+      as.character(i)
+    } else {
+      NA_character_
+    }
 
     if (isPop(item)) {
-      popList = c(popList, list(item))
-      nameVec = c(nameVec, label)
-    } else if (isMultiPop(item)) {
-      child = .flattenMultiPop(item, preserveNames = preserveNames)
-      childNames = names(child)
+      state$pos = state$pos + 1L
+      state$pops[[state$pos]] = item
+      state$names[state$pos] = label
+    } else {
+      childStart = state$pos + 1L
 
-      if (preserveNames %in% c("concatenate", "force")) {
-        if (is.null(childNames)) {
-          childNames = as.character(seq_along(child))
-        }
-        childNames = paste(label, childNames, sep = "_")
-        names(child) = childNames
+      childInfo = .flattenMultiPopFill(
+        mp = item,
+        preserveNames = preserveNames,
+        state = state
+      )
+
+      childEnd = state$pos
+
+      # An empty MultiPop adds no populations and so no names. Without this
+      # check, childStart:childEnd would count down and overwrite the names
+      # of the populations before it.
+      if (childEnd < childStart) {
+        next
       }
 
-      popList = c(popList, child)
-      nameVec = c(
-        nameVec,
-        if (is.null(names(child))) {
-          rep(NA_character_, length(child))
-        } else {
-          names(child)
+      childNames = state$names[childStart:childEnd]
+
+      if (preserveNames %in% c("concatenate", "force")) {
+        if (!childInfo$namesValid) {
+          childNames = as.character(seq_along(childNames))
         }
-      )
+        childNames = paste(label, childNames, sep = "_")
+        state$names[childStart:childEnd] = childNames
+      } else if (preserveNames == "auto" && !childInfo$namesValid) {
+        state$names[childStart:childEnd] = NA_character_
+      }
     }
   }
 
-  if (preserveNames == "none") {
-    names(popList) = NULL
-    return(popList)
-  }
+  end = state$pos
+  nameVec = if (end >= start) state$names[start:end] else character()
 
-  # decide whether to keep/transform names
-  if (preserveNames == "force") {
-    # nm_final = nameVec
+  if (preserveNames == "none") {
+    namesValid = TRUE
+  } else if (preserveNames == "force") {
     nameVec[is.na(nameVec) | !nzchar(nameVec)] = as.character(which(
       is.na(nameVec) | !nzchar(nameVec)
     ))
+
     if (any(duplicated(nameVec))) {
       warning(
         "Duplicate names found in 'force' mode. Making names unique by appending suffixes.",
         call. = FALSE
       )
     }
-    names(popList) = make.unique(nameVec)
-    return(popList)
-  }
-
-  # auto or concatenate: keep only if no NA and no duplicates
-  if (length(nameVec) > 0L &&
-       !any(is.na(nameVec)) &&
-       !any(duplicated(nameVec))
-  ) {
-    names(popList) = nameVec
+    if (end >= start) {
+      state$names[start:end] = make.unique(nameVec)
+    }
+    namesValid = TRUE
   } else {
-    names(popList) = NULL
+    namesValid = length(nameVec) > 0L &&
+      !any(is.na(nameVec)) &&
+      !any(duplicated(nameVec))
+
+    if (!namesValid && end >= start) {
+      state$names[start:end] = NA_character_
+    }
   }
 
-  popList
+  return(list(namesValid = namesValid))
 }
+
 #' @title Merge Pop and MultiPop objects
 #'
 #' @description
@@ -451,7 +581,7 @@ flattenMultiPop = function(x, level = 1, preserveNames = "auto") {
 #'
 #' @details
 #' The function accepts multiple inputs and merges them according to the
-#' \code{level} argument.
+#' \code{level} argument.  \cr
 #' - \code{level = 0}: merge all \code{Pop} or \code{MultiPop} objects in the
 #'   inputs into a single \code{Pop} object (the inputs are first completely
 #'   flattened then merged).  \cr
@@ -516,30 +646,23 @@ flattenMultiPop = function(x, level = 1, preserveNames = "auto") {
 #' mergeMultiPops(mp2, mp1[[1]], level=2)
 #'
 #' @export
-mergeMultiPops = function(..., level=0){
-
-  if (!is.numeric(level) || length(level) != 1L || is.na(level) ||
-      !is.finite(level) || level != trunc(level) ||
-      abs(level) > .Machine$integer.max) {
-    stop("`level` must be a single non-NA integer value.")
-  }
+mergeMultiPops = function(..., level = 0) {
+  .checkLevel(level)
 
   popList = list(...)
   classes = do.call("c", lapply(popList, class))
 
-  if(any(classes == "NULL")){
+  if (any(classes == "NULL")) {
     remove = which(classes == "NULL")
     popList = popList[-remove]
     classes = classes[-remove]
   }
 
-  # If popList contains a single object
+  # If popList contains a single object.
   if (length(classes) == 1L) {
     if (classes == "Pop") {
-      # If the object is Pop, return it without the list wrapping
       return(popList[[1]])
     } else if (classes == "MultiPop") {
-      # Else, remove the list wrapping from the single multiPop object
       multiPop = popList[[1]]
       popList = multiPop@pops
     } else {
@@ -548,23 +671,70 @@ mergeMultiPops = function(..., level=0){
   } else if (all(classes == "Pop")) {
     stop("Use mergePops() to merge multiple Pop objects!")
   } else {
-    # Combine all arguments into a single MultiPop
-    multiPop = do.call('c', popList)
+    # Combine all arguments into a single MultiPop.
+    multiPop = do.call("c", popList)
     popList = multiPop@pops
   }
 
-  multi = which(sapply(popList, isMultiPop))
-  while (level > 0) {
-    level = level - 1
-    for (i in multi) {
-      popList[[i]] = mergeMultiPops(popList[[i]], level = level)
+  result = .mergeMultiPops(
+    popList = popList,
+    level = level
+  )
+
+  # The recursive merge helper does not validate intermediate MultiPops.
+  # mergePops() constructs the final Pop when level == 0.
+  if (isMultiPop(result)) {
+    validObject(result)
+  }
+
+  return(result)
+}
+
+
+#' Recursively merge MultiPops
+#' 
+#' Recursively merge MultiPops contents to the requested level without
+#' validating intermediate MultiPop objects.
+#' 
+#' @param popList List of Pop and MultiPop objects to merge
+#' @param level Nesting depth level where merging should stop
+#' 
+#' @keywords internal
+.mergeMultiPops = function(popList, level) {
+  if (level > 0L) {
+    multi = which(vapply(
+      popList,
+      isMultiPop,
+      logical(1)
+    ))
+
+    if (length(multi) > 0L) {
+      level = level - 1L
+
+      for (i in multi) {
+        popList[[i]] = .mergeMultiPops(
+          popList = popList[[i]]@pops,
+          level = level
+        )
+      }
     }
-    multiPop = do.call(newMultiPop, popList)
-    validObject(multiPop)
+    multiPop = new("MultiPop")
+    multiPop@pops = popList
     return(multiPop)
   }
 
-  flatMultiPop = flattenMultiPop(multiPop)
+  # Build an unvalidated MultiPop solely as the input representation expected
+  # by the flattening helper. The resulting flattened Pop is fully constructed
+  # by mergePops().
+  multiPop = new("MultiPop")
+  multiPop@pops = popList
+
+  flatMultiPop = .flattenMultiPop(
+    x = multiPop,
+    level = 1L,
+    preserveNames = "auto"
+  )
+
   return(mergePops(flatMultiPop))
 }
 
@@ -688,6 +858,9 @@ splitPop = function(x, by, level = Inf) {
               "Consider setting row names of `by` to match `x@id` for clarity.")
     }
     res = .splitPop(x, by)
+    if (isMultiPop(res)) {
+      validObject(res)
+    }
     return(res)
   }
 
@@ -726,6 +899,9 @@ splitPop = function(x, by, level = Inf) {
 
   # Recursively split at requested levels
   res = .splitAtLevels(x, currentLevel = 1L, levels = levels, by = by)
+  if (isMultiPop(res)) {
+    validObject(res)
+  }
   return(res)
 }
 
@@ -742,7 +918,7 @@ splitPop = function(x, by, level = Inf) {
 .splitAtLevels = function(obj, currentLevel, levels, by) {
   if (isPop(obj)) {
     # A Pop at the currentLevel: split only if currentLevel requested (or Inf)
-    if (any(is.infinite(levels)) || currentLevel %in% levels) {
+    if (currentLevel %in% levels || any(is.infinite(levels))) {
       return(.splitPop(obj, by))
     } else {
       return(obj)
@@ -754,12 +930,21 @@ splitPop = function(x, by, level = Inf) {
     # if child is Pop, it sits at currentLevel.
     obj@pops = lapply(obj@pops, function(child) {
       if (isMultiPop(child)) {
-        .splitAtLevels(child, currentLevel = currentLevel + 1L, levels = levels, by = by)
+        .splitAtLevels(
+          child,
+          currentLevel = currentLevel + 1L,
+          levels = levels,
+          by = by
+        )
       } else {
-        .splitAtLevels(child, currentLevel = currentLevel, levels = levels, by = by)
+        .splitAtLevels(
+          child,
+          currentLevel = currentLevel,
+          levels = levels,
+          by = by
+        )
       }
     })
-    validObject(obj)
     return(obj)
   }
 }
@@ -802,7 +987,7 @@ splitPop = function(x, by, level = Inf) {
   popList = split(pop, groups)
   mp = newEmptyMultiPop()
   if (is.data.frame(by)){
-    groups = lapply(split(by, groups), `[`, -1)
+    groups = split(by[, -1, drop = FALSE], groups)
     mp@pops = mapply(FUN = .splitPop, pop = popList, by = groups)
   } else {
     mp@pops = lapply(popList, .splitPop, by = by[-1])

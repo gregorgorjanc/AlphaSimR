@@ -72,6 +72,34 @@ Rcpp::List mergeGeno(const Rcpp::List& x, const Rcpp::List& y){
   return z;
 }
 
+// Takes the individuals at positions ind, counted from one, from a list of
+// genotypes. R's own indexing of the arrays copies them a byte at a time,
+// which took longer than making the individuals did.
+// [[Rcpp::export]]
+Rcpp::List subsetGeno(const Rcpp::List& geno,
+                      const Rcpp::IntegerVector& ind){
+  PackedGeno g(geno);
+  for(R_xlen_t i=0; i<ind.size(); ++i){
+    // A missing value is negative
+    if((ind[i]<1) || (arma::uword(ind[i])>g.nInd)){
+      Rcpp::stop("subsetGeno: an individual is outside the population");
+    }
+  }
+  arma::uword nChr = g.chrPtr.size();
+  Rcpp::List output(nChr);
+  for(arma::uword chr=0; chr<nChr; ++chr){
+    // An individual's genotypes are a contiguous run of bytes
+    const std::size_t nBytes = g.nBins[chr]*g.ploidy;
+    Rcpp::RawVector chrGeno = newChrGeno(g.nBins[chr], g.ploidy, ind.size());
+    unsigned char* out = RAW(chrGeno);
+    for(R_xlen_t i=0; i<ind.size(); ++i){
+      std::memcpy(out+i*nBytes, g.chrPtr[chr]+(ind[i]-1)*nBytes, nBytes);
+    }
+    output[chr] = chrGeno;
+  }
+  return output;
+}
+
 // Merges multiple geno objects contained a list of Class-Pop.
 // As in mergeGeno, each population's genotypes are read in place and
 // copied once into the arrays that are returned.
@@ -113,27 +141,6 @@ Rcpp::List mergeMultGeno(Rcpp::List& popList,
       }
       startInd += nInd(i);
     }
-  }
-  return output;
-}
-
-// Merges a list of integer matrices
-// [[Rcpp::export]]
-arma::Mat<int> mergeMultIntMat(const arma::field<arma::Mat<int> >& X,
-                               arma::uvec nRow,
-                               arma::uword nCol){
-  arma::Mat<int> output(sum(nRow),nCol);
-  arma::uword start=0, end=0;
-  for(arma::uword i=0; i<nRow.n_elem; i++){
-    // A block with no rows contributes nothing. Without this the assignment
-    // below would copy a zero-row matrix into a one-row span.
-    if(nRow(i)==0){
-      continue;
-    }
-    end += nRow(i)-1;
-    output.rows(start,end) = X(i);
-    start += nRow(i);
-    end = start;
   }
   return output;
 }

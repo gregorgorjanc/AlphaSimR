@@ -23,7 +23,9 @@ selectCross(
   inbrType = "relative",
   snpChip = 1,
   useQtl = FALSE,
-  onShortfall = "warning"
+  usePed = FALSE,
+  onShortfall = NULL,
+  onMissing = NULL
 )
 }
 \arguments{
@@ -70,7 +72,7 @@ of progeny per parent. This argument occurs after ..., so the argument
 name must be matched exactly.}
 
 \item{restrInbr}{should selection restrict the expected increase
-in fixation, using \code{\link{selectOCS}}. If FALSE, parents are
+in fixation, using \code{\link{selectOC}}. If FALSE, parents are
 selected by truncation on \code{trait} and \code{use}. This argument
 occurs after ..., so the argument name must be matched exactly.}
 
@@ -79,7 +81,7 @@ occurs after ..., so the argument name must be matched exactly.}
 default of 0.01 with \code{inbrType="relative"} allows a loss of 1\%
 of the current heterozygosity per generation, which corresponds to an
 effective population size of 50 for a diploid. See
-\code{\link{selectOCS}}. This argument occurs after ..., so the
+\code{\link{selectOC}}. This argument occurs after ..., so the
 argument name must be matched exactly.}
 
 \item{inbrType}{either "relative", where \code{inbrTarget} is the
@@ -99,9 +101,32 @@ to measure expected fixation. If TRUE, snpChip specifies which
 trait's QTL to use. This argument occurs after ..., so the argument
 name must be matched exactly.}
 
+\item{usePed}{should the pedigree relationship matrix of
+\code{\link{pedigreeA}} be used instead of genotypes to measure
+expected fixation when \code{restrInbr=TRUE}. The pedigree must have
+been tracked from the start of the simulation, see
+\code{\link[=SimParam-setTrackPed]{setTrackPed}}. If TRUE,
+\code{snpChip} is ignored and \code{useQtl} must be FALSE. This
+argument occurs after ..., so the argument name must be matched
+exactly.}
+
 \item{onShortfall}{what to do when fewer suitable candidates are
-available than requested. "warning" (the default) warns and uses all
-of them, "error" stops, and "none" uses them silently. This argument
+available than requested. "warning" warns and uses all of them,
+"error" stops, and "none" uses them silently. If \code{NULL}, the value
+of \code{simParam$onShortfall} is used, which is "warning" unless it
+has been changed. This argument occurs after ..., so the argument name
+must be matched exactly.}
+
+\item{onMissing}{what to do when suitable candidates have no value for
+the selection trait, as in \code{\link{selectInd}}. "error" stops,
+"warning" leaves them out with a warning, and "none" leaves them out
+silently. If \code{NULL}, the value of \code{simParam$onMissing} is
+used, which is "error" unless it has been changed. With \code{nFemale} and \code{nMale}, each
+sex is checked only for its own candidates, but a sex with no values at
+all cannot be ranked and is an error whatever \code{onMissing} says;
+for a trait recorded on one sex only, select on estimated breeding
+values instead. Not used when \code{restrInbr=TRUE}: selection with
+restricted inbreeding needs a value for every individual. This argument
 occurs after ..., so the argument name must be matched exactly.}
 }
 \value{
@@ -118,12 +143,13 @@ provide the full functionality of either function.
 }
 \details{
 When \code{restrInbr=TRUE}, parents are selected with
-\code{\link{selectOCS}}, an approximation to optimal contribution
+\code{\link{selectOC}}, an approximation to optimal contribution
 selection that maximizes merit while restricting the expected
 increase in fixation. They are then crossed at random, exactly as
-when \code{restrInbr=FALSE}. See \code{\link{selectOCS}} for the
-method and for how \code{inbrTarget} and \code{inbrType} set the
-target.
+when \code{restrInbr=FALSE}. See \code{\link{selectOC}} for the
+method, for how \code{inbrTarget} and \code{inbrType} set the
+target, and for how the restriction differs with
+\code{usePed=TRUE}.
 
 The method assumes every selected parent contributes equally to the
 next generation. Setting \code{nInd} when the simulation uses sexes
@@ -169,7 +195,7 @@ Other mating functions:
 Other selection functions:
 \code{\link[=selectFam]{selectFam()}},
 \code{\link[=selectInd]{selectInd()}},
-\code{\link[=selectOCS]{selectOCS()}},
+\code{\link[=selectOC]{selectOC()}},
 \code{\link[=selectOP]{selectOP()}},
 \code{\link[=selectWithinFam]{selectWithinFam()}}
 }

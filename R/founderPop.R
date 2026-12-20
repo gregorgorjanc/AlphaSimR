@@ -82,7 +82,14 @@ newMapPop = function(genMap, haplotypes, inbred=FALSE,
   }
   output = vector("list",length(genMap))
   for(chr in seq_len(length(genMap))){
-    geno = packHaplo(as.matrix(haplotypes[[chr]]),
+    haplo = as.matrix(haplotypes[[chr]])
+    # Packing to raw turns any other value into 0 or 1 without an error,
+    # so it would silently become a different allele
+    vals = if(is.raw(haplo)) as.integer(haplo) else haplo
+    if(anyNA(vals) || !all(vals==0 | vals==1)){
+      stop("haplotypes must contain only 0 and 1")
+    }
+    geno = packHaplo(haplo,
                      ploidy=ploidy,inbred=inbred)
     output[[chr]] = new("MapPop",
                         nInd=as.integer(nInd),
@@ -148,6 +155,14 @@ newMapPop = function(genMap, haplotypes, inbred=FALSE,
   return(unname(as.numeric(genLen)))
 }
 
+# Checks the split argument of runMacs and runMacs2. MaCS never returns when
+# the populations are joined at a negative time.
+checkMacsSplit = function(split){
+  if(!is.numeric(split) || length(split)!=1L || !is.finite(split) || split<0){
+    stop("split must be a single number of zero or more")
+  }
+}
+
 #' @title Create founder haplotypes using MaCS
 #'
 #' @description Uses the `MaCS` software to produce founder haplotypes
@@ -161,6 +176,8 @@ newMapPop = function(genMap, haplotypes, inbred=FALSE,
 #' @param inbred should founder individuals be inbred by replicating their
 #' whole-chromosome haplotypes (see also \code{ploidy}).
 #' This creates fully homozygous founders without simulating a history of selfing.
+#' MaCS needs at least two haplotypes, so \code{nInd} must then be at
+#' least 2.
 #' @param species demographic model to simulate (see details).
 #' @param split an optional historic population split in terms of generations ago.
 #' @param ploidy level of species to simulate \code{nInd * ploidy}
@@ -223,6 +240,17 @@ newMapPop = function(genMap, haplotypes, inbred=FALSE,
 #' site, and its centromere is placed at half of it, whichever sites are
 #' returned.
 #'
+#' Results from a seed are reproducible on the same platform and build, but
+#' not necessarily across platforms. `MaCS` draws its random numbers from
+#' seeds taken from R's random number generator, and those numbers are the
+#' same everywhere, but the floating-point mathematics applied to them can
+#' differ in the last bits between operating systems and compilers. Such a
+#' difference usually changes only the last digits of site positions, but it
+#' can also change the simulated history of a chromosome and so give
+#' different haplotypes. When founders must be identical across machines,
+#' create them once and save them, for example with \code{saveRDS}, rather
+#' than running \code{runMacs} again on each machine.
+#'
 #' @return an object of \code{\link{MapPop-class}}
 #'
 #' @references
@@ -241,6 +269,18 @@ runMacs = function(nInd, nChr=1, segSites=NULL, inbred=FALSE, species="GENERIC",
   nInd = as.integer(nInd)
   nChr = as.integer(nChr)
   ploidy = as.integer(ploidy)
+  # MaCS hangs or crashes on these rather than returning an error, so they
+  # are checked before it is called
+  isCount = function(x) length(x)==1L && !is.na(x) && x>=1L
+  if(!isCount(nInd)){
+    stop("nInd must be a whole number of at least 1")
+  }
+  if(!isCount(nChr)){
+    stop("nChr must be a whole number of at least 1")
+  }
+  if(!isCount(ploidy)){
+    stop("ploidy must be a whole number of at least 1")
+  }
   if(is.null(nThreads)){
     nThreads = getNumThreads()
   }
@@ -258,7 +298,21 @@ runMacs = function(nInd, nChr=1, segSites=NULL, inbred=FALSE, species="GENERIC",
     stop("segSites must have length 1 or nChr")
   }
 
+  if(anyNA(segSites) || any(segSites<0L)){
+    stop("segSites must be zero or more; use segSites=NULL to keep every site")
+  }
+
   popSize = ifelse(inbred,nInd,ploidy*nInd)
+
+  # A coalescent sample needs at least two haplotypes. With one there is
+  # nothing to coalesce, so there can be no segregating sites, and MaCS
+  # never returns.
+  if(popSize<2L){
+    stop("MaCS needs at least two haplotypes, but only one is simulated ",
+         "(with inbred=TRUE, each individual is one haplotype). Simulate ",
+         "two or more individuals and keep one, for example ",
+         "runMacs(2, inbred=TRUE)[1]")
+  }
 
   if(!is.null(mutRate)){
     if(!is.numeric(mutRate) || length(mutRate)!=1L ||
@@ -337,6 +391,7 @@ runMacs = function(nInd, nChr=1, segSites=NULL, inbred=FALSE, species="GENERIC",
       splitI = ""
       splitJ = ""
     }else{
+      checkMacsSplit(split)
       stopifnot("popSize must be even to split it into two populations"=
                 popSize%%2==0)
       splitI = paste(" -I 2",popSize%/%2,popSize%/%2)
@@ -351,6 +406,10 @@ runMacs = function(nInd, nChr=1, segSites=NULL, inbred=FALSE, species="GENERIC",
 
   if(length(genLen)==1){
     genLen = rep(genLen, nChr)
+  }
+  if(!is.numeric(genLen) || length(genLen)!=nChr ||
+     any(!is.finite(genLen)) || any(genLen<0)){
+    stop("the genetic length must be zero or more, as one number or one per chromosome")
   }
 
   # MaCS uses its own RNG, so runMacs() creates explicit chromosome seeds from
@@ -424,6 +483,8 @@ runMacs = function(nInd, nChr=1, segSites=NULL, inbred=FALSE, species="GENERIC",
 #' @param inbred should founder individuals be inbred by replicating their
 #' whole-chromosome haplotypes (see also \code{ploidy}).
 #' This creates fully homozygous founders without simulating a history of selfing.
+#' MaCS needs at least two haplotypes, so \code{nInd} must then be at
+#' least 2.
 #' @param split an optional historic population split in terms of generations ago
 #' @param ploidy level of species to simulate \code{nInd * ploidy}
 #' whole-chromosome haplotypes per chromosome unless \code{inbred=TRUE},
@@ -441,6 +502,10 @@ runMacs = function(nInd, nChr=1, segSites=NULL, inbred=FALSE, species="GENERIC",
 #' @details
 #' See the \href{https://gaynorr.github.io/AlphaSimR/articles/DemographicModels.html}{Demographic Models article} for
 #' further information on \code{runMacs2} and demographic models.
+#'
+#' As with \code{\link{runMacs}}, results from a seed are reproducible on
+#' the same platform but not necessarily across platforms; see the details
+#' of \code{\link{runMacs}}.
 #'
 #' @return an object of \code{\link{MapPop-class}} or if
 #' returnCommand is true a string giving the MaCS command passed to
@@ -478,6 +543,26 @@ runMacs2 = function(nInd,nChr=1,segSites=NULL,Ne=100,
                     nThreads=NULL){
   stopifnot("histNe and histGen must have the same length"=
               length(histNe)==length(histGen))
+  # MaCS hangs or crashes on some of these, rather than returning an error.
+  # A genLen of zero is a chromosome without recombination, and a histGen of
+  # zero sets the population size from the present, so both are allowed.
+  isNumber = function(x) is.numeric(x) && length(x)==1L && is.finite(x)
+  for(arg in c("Ne","bp","mutRate")){
+    if(!isNumber(get(arg)) || get(arg)<=0){
+      stop(arg, " must be a single positive number")
+    }
+  }
+  if(!isNumber(genLen) || genLen<0){
+    stop("genLen must be a single number of zero or more")
+  }
+  if(length(histNe)>0L && (!is.numeric(histNe) || !is.numeric(histGen) ||
+                           any(!is.finite(histNe)) || any(histNe<=0) ||
+                           any(!is.finite(histGen)) || any(histGen<0))){
+    stop("histNe must be positive numbers, and histGen numbers of zero or more")
+  }
+  if(!is.null(split)){
+    checkMacsSplit(split)
+  }
   # Adjust Ne according to ploidy level
   Ne = Ne*(ploidy/2L)
   if(!is.null(histNe)){

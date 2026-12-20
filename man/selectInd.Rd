@@ -15,7 +15,8 @@ selectInd(
   candidates = NULL,
   simParam = NULL,
   nThreads = NULL,
-  onShortfall = "warning",
+  onShortfall = NULL,
+  onMissing = NULL,
   ...
 )
 }
@@ -60,8 +61,20 @@ global environment.}
 If \code{NULL}, the number is obtained from \code{simParam$nThreads}.}
 
 \item{onShortfall}{what to do when fewer suitable candidates are
-available than requested. "warning" (the default) warns and returns
-all of them, "error" stops, and "none" returns them silently.}
+available than requested. "warning" warns and returns all of them,
+"error" stops, and "none" returns them silently. If \code{NULL}, the
+value of \code{simParam$onShortfall} is used, which is "warning"
+unless it has been changed.}
+
+\item{onMissing}{what to do when suitable candidates have no value for
+the selection trait. "error" stops, because a missing value usually
+means that phenotypes were never set. "warning" leaves
+those candidates out with a warning, and "none" leaves them out
+silently; candidates left out count toward \code{onShortfall}. The
+\code{sex} and \code{candidates} filters are applied first, so
+individuals they exclude never need a value. If \code{NULL}, the
+value of \code{simParam$onMissing} is used, which is "error" unless
+it has been changed.}
 
 \item{...}{additional arguments if using a function for
 \code{trait} or \code{use}}
@@ -120,7 +133,7 @@ pop6@id
 Other selection functions:
 \code{\link[=selectCross]{selectCross()}},
 \code{\link[=selectFam]{selectFam()}},
-\code{\link[=selectOCS]{selectOCS()}},
+\code{\link[=selectOC]{selectOC()}},
 \code{\link[=selectOP]{selectOP()}},
 \code{\link[=selectWithinFam]{selectWithinFam()}}
 }

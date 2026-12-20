@@ -67,9 +67,6 @@ See \code{vignette("traits", package = "AlphaSimR")} for the trait model.
 
 See the \href{https://gaynorr.github.io/AlphaSimR/articles/QuanGen.html}{Quantitative Genetics article} for
 background theory and its demonstration.
-
-See the \href{https://gaynorr.github.io/AlphaSimR/articles/GxE.html}{Genotype-by-Environment article} for
-the genotype-by-environment model
 }
 \examples{
 # Create founder haplotypes
@@ -85,7 +82,7 @@ SP$setVarE(h2=0.5)
 pop = newPop(founderPop, simParam=SP)
 gv(pop)
 
-pop2 = randCross(pop, nCrosses = 3, nProgeny = 4)
+pop2 = randCross(pop, nCrosses = 3, nProgeny = 4, simParam = SP)
 
 # Create a nested MultiPop
 mp1 = splitPop(

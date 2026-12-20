@@ -518,6 +518,7 @@ test_that("INPUT malformed arguments are refused with a message", {
   expect_error(solveRRBLUPMV(Y, matrix(0, n, 2), M), "nonzero column")
   Yna = Y
   Yna[3, 1] = NA
+  Yna[2, 1] = Inf
   expect_error(solveRRBLUPMV(Yna, X, M), "missing")
   expect_error(solveRRBLUPMV(Y, X, M[-1, ]), "Y and M")
   expect_error(solveMVM(Y, X, diag(n)[-1, ], diag(n)), "Y and Z")
@@ -575,7 +576,7 @@ test_that("RRBLUP on two traits routes through the multiple trait solver", {
   SP$setVarE(h2=c(0.5,0.5))
   pop = setPheno(newPop(founderPop, simParam=SP), simParam=SP)
 
-  ans = RRBLUP(pop, traits=1:2, simParam=SP)
+  ans = RRBLUP(pop, traits=1:2, simParam=SP, solver="direct")
 
   # RRBLUP codes a diploid's genotypes as -1, 0 and 1 and has a single fixed
   # effect level here, so the same fit can be made directly

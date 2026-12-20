@@ -1,4 +1,13 @@
-# fmt: skip file
+# The level a summary of a MultiPop is simplified to, which must be at
+# least one
+.simplifyLevel = function(simplify, level){
+  if (simplify && level < 1L) {
+    warning(simpleWarning("`level` should be >= 1. Setting default `level=1`",
+                          sys.call(-1)))
+    level = 1L
+  }
+  return(level)
+}
 
 #' @title Mean genetic values
 #'
@@ -68,7 +77,7 @@
 #' pop = newPop(founderPop, simParam=SP)
 #' meanG(pop)
 #'
-#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4)
+#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4, simParam = SP)
 #'
 #' # Create a nested MultiPop
 #' mp1 = splitPop(
@@ -86,10 +95,7 @@
 #'
 #' @export
 meanG = function(pop, simplify = FALSE, level = 1L){
-  if (simplify && level < 1L) {
-    warning("`level` should be >= 1. Setting default `level=1`")
-    level = 1L
-  }
+  level = .simplifyLevel(simplify, level)
   calcPopValue(
     pop,
     FUN = function(x) colMeans(x@gv),
@@ -160,7 +166,7 @@ meanG = function(pop, simplify = FALSE, level = 1L){
 #' pop = newPop(founderPop, simParam=SP)
 #' meanP(pop)
 #'
-#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4)
+#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4, simParam = SP)
 #'
 #' # Create a nested MultiPop
 #' mp1 = splitPop(
@@ -178,10 +184,7 @@ meanG = function(pop, simplify = FALSE, level = 1L){
 #'
 #' @export
 meanP = function(pop, simplify = FALSE, level = 1L){
-  if (simplify && level < 1L) {
-    warning("`level` should be >= 1. Setting default `level=1`")
-    level = 1L
-  }
+  level = .simplifyLevel(simplify, level)
   calcPopValue(
     pop,
     FUN = function(x) colMeans(x@pheno),
@@ -262,7 +265,7 @@ meanP = function(pop, simplify = FALSE, level = 1L){
 #'
 #' # Create population
 #' pop = newPop(founderPop, simParam=SP)
-#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4)
+#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4, simParam = SP)
 #'
 #' # Individual performance based EBV
 #' pop2@ebv = trtH2 * (pheno(pop2) - meanP(pop2))
@@ -284,10 +287,8 @@ meanP = function(pop, simplify = FALSE, level = 1L){
 #'
 #' @export
 meanEBV = function(pop, simplify = FALSE, level = 1L){
-  if (simplify && level < 1L) {
-    warning("`level` should be >= 1. Setting default `level=1`")
-    level = 1L
-  }
+  .checkPopClass(pop, multiPop=TRUE)
+  level = .simplifyLevel(simplify, level)
   calcPopValue(
     pop,
     FUN = function(x) colMeans(x@ebv),
@@ -302,14 +303,12 @@ meanEBV = function(pop, simplify = FALSE, level = 1L){
 #' \code{\link{Pop-class}} objects in a \code{\link{MultiPop-class}} object.
 #' Means are then recursively aggregated upward through the nested
 #' \code{MultiPop} structure by taking the mean of child-population means
-#' at each level. Aggregation is intentionally unweighted across child 
+#' at each level. Aggregation is intentionally unweighted across child
 #' populations.
 #'
 #' @param x A \code{\link{Pop-class}} or \code{\link{MultiPop-class}} object.
-#' @param level Integer scalar \code{>= 0} indicating the requested aggregation
+#' @param level Integer scalar \eqn{\ge 0} indicating the requested aggregation
 #'   level (see Details).
-#' @param .req_level Internal argument used during recursion. Do not set
-#'   manually.
 #'
 #' @details
 #' The \code{level} argument controls the nesting level in a
@@ -321,11 +320,10 @@ meanEBV = function(pop, simplify = FALSE, level = 1L){
 #'   and values indicating the name or index of the population at each
 #'   nesting level.  \cr
 #' - When \code{level=0}, the function returns a numeric vector giving the
-#'   overall mean-of-means across all branches for each trait. Any
-#'   \code{level<0} is treated as \code{level=0}.
-#' 
+#'   overall mean-of-means across all branches for each trait.
+#'
 #' @seealso
-#' \code{\link{meanG}}, \code{\link{gv}}
+#' \code{\link{meanG}}, \code{\link{gv}}, \code{\link{calcPopSummary}}
 #'
 #' @return
 #' If \code{x} is a \code{\link{Pop-class}} object, or if \code{level=0}, a
@@ -354,62 +352,13 @@ meanEBV = function(pop, simplify = FALSE, level = 1L){
 #' meanGPop(mp, level = 0)
 #'
 #' @export
-meanGPop = function(x, level = 0, .req_level) {
-  if (isPop(x)) {
-    if (nrow(x@gv) == 0L) {
-      stop("One of the populations in `x` is empty")
-    }
-    return(colMeans(x@gv))
-  }
-  stopifnot(isMultiPop(x))
-  if (length(x) == 0L) {
-    stop("`x` contains no populations.")
-  }
-
-  if (missing(.req_level)) {
-    if (!is.numeric(level) || length(level) != 1L || is.na(level) ||
-        !is.finite(level) || level != trunc(level) ||
-        abs(level) > .Machine$integer.max) {
-      stop("`level` must be a single non-NA integer value.")
-    }
-    .req_level = level
-  }
-
-  popValueList = lapply(
-    x@pops,
-    meanGPop,
-    level = level - 1,
-    .req_level = .req_level
+meanGPop = function(x, level = 0) {
+  calcPopSummary(
+    x,
+    withinPopFUN = function(x) colMeans(x@gv),
+    acrossPopFUN = colMeans,
+    level = level
   )
-  value_names = lapply(
-    popValueList,
-    function(v) if (is.null(dim(v))) names(v) else colnames(v)
-  )
-  if (!all(vapply(value_names, identical, logical(1), value_names[[1]]))) {
-    stop("Population values do not have consistent trait names.")
-  }
-  popValues = do.call('rbind', popValueList)
-
-  if (level < 1) {
-    return(colMeans(popValues))
-  } else {
-    if (level == .req_level) {
-      md = .depthMultiPop(x)
-      cols = ifelse(level > md, md, level)
-      paths = .collectLeafPaths(x)
-      src = .formatPopSource(
-        paths = paths,
-        nRows = rep(1, length(paths)),
-        level_offset = 0L
-      )
-      src = src[, seq_len(cols), drop = FALSE]
-      src = unique(src)
-      rownames(src) = NULL
-      attr(popValues, "source") = src
-      rownames(popValues) = NULL
-    }
-    return(popValues)
-  }
 }
 
 #' @title Mean phenotype values between \code{Pops} in a \code{MultiPop}
@@ -422,10 +371,8 @@ meanGPop = function(x, level = 0, .req_level) {
 #' populations.
 #'
 #' @param x A \code{\link{Pop-class}} or \code{\link{MultiPop-class}} object.
-#' @param level Integer scalar \code{>= 0} indicating the requested aggregation
+#' @param level Integer scalar \eqn{\ge 0} indicating the requested aggregation
 #'   level (see Details).
-#' @param .req_level Internal argument used during recursion. Do not set
-#'   manually.
 #'
 #' @details
 #' The \code{level} argument controls the nesting level in a
@@ -437,11 +384,11 @@ meanGPop = function(x, level = 0, .req_level) {
 #'   and values indicating the name or index of the population at each
 #'   nesting level.  \cr
 #' - When \code{level=0}, the function returns a numeric vector giving the
-#'   overall mean-of-means across all branches for each trait. Any
-#'   \code{level<0} is treated as \code{level=0}.
+#'   overall mean-of-means across all branches for each trait.
 #' 
 #' @seealso
-#' \code{\link{meanP}}, \code{\link{pheno}}, \code{\link{setPheno}}
+#' \code{\link{meanP}}, \code{\link{pheno}}, \code{\link{setPheno}},
+#'   \code{\link{calcPopSummary}}
 #'
 #' @return
 #' If \code{x} is a \code{\link{Pop-class}} object, or if \code{level=0}, a
@@ -455,6 +402,7 @@ meanGPop = function(x, level = 0, .req_level) {
 #' founderPop = quickHaplo(nInd = 16, nChr = 1, segSites = 10)
 #' SP = SimParam$new(founderPop)
 #' SP$addTraitA(10)
+#' SP$setVarE(h2 = 0.5)
 #' \dontshow{SP$nThreads = 1L}
 #' pop = newPop(founderPop, simParam = SP)
 #'
@@ -470,62 +418,13 @@ meanGPop = function(x, level = 0, .req_level) {
 #' meanPPop(mp, level = 0)
 #'
 #' @export
-meanPPop = function(x, level = 0, .req_level) {
-  if (isPop(x)) {
-    if (nrow(x@pheno) == 0L) {
-      stop("One of the populations in `x` is empty")
-    }
-    return(colMeans(x@pheno))
-  }
-  stopifnot(isMultiPop(x))
-  if (length(x) == 0L) {
-    stop("`x` contains no populations.")
-  }
-
-  if (missing(.req_level)) {
-    if (!is.numeric(level) || length(level) != 1L || is.na(level) ||
-        !is.finite(level) || level != trunc(level) ||
-        abs(level) > .Machine$integer.max) {
-      stop("`level` must be a single non-NA integer value.")
-    }
-    .req_level = level
-  }
-
-  popValueList = lapply(
-    x@pops,
-    meanPPop,
-    level = level - 1,
-    .req_level = .req_level
+meanPPop = function(x, level = 0) {
+  calcPopSummary(
+    x,
+    withinPopFUN = function(x) colMeans(x@pheno),
+    acrossPopFUN = colMeans,
+    level = level
   )
-  value_names = lapply(
-    popValueList,
-    function(v) if (is.null(dim(v))) names(v) else colnames(v)
-  )
-  if (!all(vapply(value_names, identical, logical(1), value_names[[1]]))) {
-    stop("Population values do not have consistent trait names.")
-  }
-  popValues = do.call('rbind', popValueList)
-
-  if (level < 1) {
-    return(colMeans(popValues))
-  } else {
-    if (level == .req_level) {
-      md = .depthMultiPop(x)
-      cols = ifelse(level > md, md, level)
-      paths = .collectLeafPaths(x)
-      src = .formatPopSource(
-        paths = paths,
-        nRows = rep(1, length(paths)),
-        level_offset = 0L
-      )
-      src = src[, seq_len(cols), drop = FALSE]
-      src = unique(src)
-      rownames(src) = NULL
-      attr(popValues, "source") = src
-      rownames(popValues) = NULL
-    }
-    return(popValues)
-  }
 }
 
 #' @title Total genetic variance within a \code{Pop}
@@ -587,7 +486,11 @@ meanPPop = function(x, level = 0, .req_level) {
 #'
 #' @export
 varG = function(pop) {
+  # An empty population is reported as an error in this function, rather
+  # than in the function given to calcPopValue
+  call = sys.call()
   calcPopValue(pop, FUN = function(x) {
+    .checkNotEmpty(x, call)
     G = popVar(x@gv)
     rownames(G) = colnames(G) = colnames(x@gv)
     return(G)
@@ -647,7 +550,11 @@ varG = function(pop) {
 #'
 #' @export
 varP = function(pop) {
+  # An empty population is reported as an error in this function, rather
+  # than in the function given to calcPopValue
+  call = sys.call()
   calcPopValue(pop, FUN = function(x) {
+    .checkNotEmpty(x, call)
     G = popVar(x@pheno)
     rownames(G) = colnames(G) = colnames(x@pheno)
     return(G)
@@ -707,7 +614,12 @@ varP = function(pop) {
 #'
 #' @export
 varEBV = function(pop) {
+  .checkPopClass(pop, multiPop=TRUE)
+  # An empty population is reported as an error in this function, rather
+  # than in the function given to calcPopValue
+  call = sys.call()
   calcPopValue(pop, FUN = function(x) {
+    .checkNotEmpty(x, call)
     G = popVar(x@ebv)
     rownames(G) = colnames(G) = colnames(x@ebv)
     return(G)
@@ -820,6 +732,7 @@ varGPop = function(x, level = 1L) {
 #' founderPop = quickHaplo(nInd = 16, nChr = 1, segSites = 10)
 #' SP = SimParam$new(founderPop)
 #' SP$addTraitA(10)
+#' SP$setVarE(h2 = 0.5)
 #' \dontshow{SP$nThreads = 1L}
 #' pop = newPop(founderPop, simParam = SP)
 #'
@@ -1045,6 +958,45 @@ varPPop = function(x, level = 1L) {
 #' This breeding value parameterization is also called the "statistical" model
 #' because it depends on statistical decomposition of genetic values.
 #'
+#' Breeding values and deviations are defined in a reference population of
+#' infinite size that has the observed genotype frequencies at each locus,
+#' with the genotypes at different loci independent. A locus's average
+#' effect is the regression of its genetic value on its own dosage under
+#' its own genotype frequencies, and the epistatic value of a pair of loci
+#' is averaged over each partner's genotype frequencies. These are the least
+#' squares effects of the reference population at any ploidy and any level
+#' of inbreeding, and in it the breeding values, dominance deviations and
+#' epistatic deviations are uncorrelated. Variances are then taken over the
+#' individuals in \code{pop}, so linkage disequilibrium between loci,
+#' including between the two loci of an epistatic pair, appears in the
+#' variances and covariances rather than in the effects
+#' \insertCite{wang2006Models}{AlphaSimR}.
+#'
+#' The breeding values are therefore not always the least squares fit of
+#' genetic values to all dosages in \code{pop} itself. For a diploid trait
+#' without epistasis they are, even with linkage disequilibrium, when
+#' genotypes arise from random union of gametes, and when only two
+#' genotypes segregate at each locus, as in a backcross. They are not when
+#' dominance, linkage disequilibrium and departures from Hardy-Weinberg
+#' proportions occur together, as after selfing a segregating population:
+#' breeding values and dominance deviations are then correlated in
+#' \code{pop}, which \code{covAD_L} reports, and \code{varA} can be above or
+#' below the additive variance of a joint fit. The difference is usually
+#' small, and the Quantitative Genetics article demonstrates it.
+#' With epistasis, linkage disequilibrium within a pair
+#' likewise leaves variance in the epistatic deviations, and in
+#' \code{covAAA_L} and \code{covDAA_L}, that a joint fit to the pair's two
+#' dosages would call additive or dominance. A least squares decomposition
+#' of \code{pop} itself needs a multilocus regression
+#' \insertCite{alvarezcastro2019Orthogonal}{AlphaSimR}, and single locus
+#' effects lose some properties of breeding values away from Hardy-Weinberg
+#' and linkage equilibrium \insertCite{vitezica2017Orthogonal,wang1998Effect}{AlphaSimR}.
+#' A joint fit is not used, because it is only meaningful with many more
+#' individuals than loci: with at least as many segregating loci as
+#' individuals it generally reproduces the genetic values exactly. For
+#' polyploids, whether the per-locus and joint fits agree under random
+#' mating has not been established.
+#'
 #' Note, the output \code{gv_mu} is the trait intercept \eqn{\mu_0},
 #' whereas \code{mu} is the population mean of genetic value \eqn{\bar{G}}.
 #' Despite its name, \code{gv_mu} is not the mean of \code{gv}.
@@ -1057,6 +1009,18 @@ varPPop = function(x, level = 1L) {
 #' With the trait definition held fixed,
 #' the intercept remains constant while the population mean can change.
 #'
+#' The population mean is split in the same way as the variances.
+#' \code{mu_HW} is the mean under Hardy-Weinberg and linkage equilibrium at
+#' the observed allele frequencies, \code{mu_LE} is the mean with the
+#' observed genotype frequencies at each locus but no linkage
+#' disequilibrium, and \code{mu} is the observed mean. So
+#' \code{mu_LE - mu_HW} is the change in the mean from departures from
+#' Hardy-Weinberg genotype frequencies, which comes from dominance effects,
+#' and \code{mu - mu_LE} is the change from linkage disequilibrium, which
+#' comes from epistatic effects: for a diploid it is the sum over epistatic
+#' pairs of each pair's epistatic effect times the covariance of its two
+#' dosages. Without epistasis, \code{mu_LE} equals \code{mu}.
+#'
 #' Each \code{covX_HW} is the difference between the corresponding genic
 #' variance calculated using observed and Hardy-Weinberg genotype frequencies.
 #' Each \code{covX_L}, for \code{X} in \code{G}, \code{A}, \code{D},
@@ -1066,7 +1030,9 @@ varPPop = function(x, level = 1L) {
 #' The cross-component terms \code{covAD_L}, \code{covAAA_L}, \code{covDAA_L}, and
 #' \code{covAN_L} are covariances.
 #' Variances and covariances use the population divisor \code{nInd},
-#' rather than sample divisor \code{nInd - 1}.
+#' rather than sample divisor \code{nInd - 1}, because the individuals in
+#' \code{pop} are treated as the whole population rather than as a sample
+#' from it.
 #'
 #' The same decomposition is also given between traits, as nTraits by
 #' nTraits matrices.
@@ -1156,6 +1122,8 @@ varPPop = function(x, level = 1L) {
 #' \item{mu}{an nTraits vector of population mean of genetic values \eqn{\bar{G}} (breeding value parameterization)}
 #' \item{mu_HW}{an nTraits vector of genetic value means expected under
 #'   Hardy-Weinberg and linkage equilibrium at the observed allele frequencies}
+#' \item{mu_LE}{an nTraits vector of genetic value means expected under
+#'   linkage equilibrium at the observed genotype frequencies of each locus}
 #' \item{bv}{an nInd by nTraits matrix of breeding values (breeding value parameterization)}
 #' \item{dd}{an nInd by nTraits matrix of dominance deviations (breeding value parameterization)}
 #' \item{aa}{an nInd by nTraits matrix of additive-by-additive epistatic deviations (breeding value parameterization)}
@@ -1170,11 +1138,15 @@ varPPop = function(x, level = 1L) {
 #' \item{gv_n}{an nInd by nTraits matrix of non-additive genotypic effects
 #'   contributions to genetic values (genotypic parameterization)}
 #' \item{alpha}{a list of average effects of allele substitution
-#'   calculated using observed marginal genotype frequencies, with length nTraits}
+#'   calculated using the observed genotype frequencies of each locus, with
+#'   the loci treated as independent, with length nTraits}
 #' \item{alpha_HW}{a list of average effects of allele substitution
 #'   calculated using Hardy-Weinberg genotype frequencies at the observed
 #'   allele frequencies, with length nTraits}
 #' }
+#'
+#' @references
+#' \insertAllCited{}
 #'
 #' @examples
 #' #Create founder haplotypes
@@ -1191,12 +1163,10 @@ varPPop = function(x, level = 1L) {
 #'
 #' @export
 genParam = function(pop,simParam=NULL,nThreads=NULL){
+  .checkPopClass(pop)
+  .checkNotEmpty(pop)
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
 
   nInd = nInd(pop)
   nTraits = simParam$nTraits
@@ -1213,7 +1183,7 @@ genParam = function(pop,simParam=NULL,nThreads=NULL){
   genicVarD = genicVarAA = genicVarN =
     covG_HW = covA_HW = covD_HW = covAA_HW = covN_HW =
     covAD_L = covAAA_L = covDAA_L = covAN_L =
-    mu = mu_HW = gv_mu = genicVarA
+    mu = mu_HW = mu_LE = gv_mu = genicVarA
 
   # Average effect of an allele substitution
   alpha = vector("list", length=nTraits)
@@ -1223,7 +1193,9 @@ genParam = function(pop,simParam=NULL,nThreads=NULL){
   # Traits sharing loci, such as correlated traits, are worked out together
   # so their genotypes are only counted and read once. The per-locus tables
   # for genic covariances are only needed when there is more than one trait.
-  allTmp = calcGenParamMulti(simParam$traits,pop,nThreads,
+  # The traits' loci are decoded first if pop is stored by founder haplotype
+  gpRead = .decodedPop(pop, simParam$traits, simParam, nThreads)
+  allTmp = calcGenParamMulti(gpRead$maps,gpRead$pop,nThreads,
                              locusTables=nTraits>1)
 
   #Loop through trait calculations
@@ -1237,6 +1209,7 @@ genParam = function(pop,simParam=NULL,nThreads=NULL){
     gv[,i] = tmp$gv
     mu[i] = tmp$mu # mean gv for the trait in the pop
     mu_HW[i] = tmp$mu_HWE
+    mu_LE[i] = tmp$mu_LE
     bv[,i] = tmp$bv
     nd[,i] = rep(0,pop@nInd)
     gv_mu[i] = tmp$gv_mu # trait gv intercept
@@ -1376,6 +1349,7 @@ genParam = function(pop,simParam=NULL,nThreads=NULL){
                 gv=gv,
                 mu=mu, # mean gv for the trait in the pop
                 mu_HW=mu_HW,
+                mu_LE=mu_LE,
                 bv=bv,
                 dd=dd,
                 aa=aa,
@@ -2010,9 +1984,6 @@ genicVarN = function(pop,simParam=NULL,nThreads=NULL){
 #' See the \href{https://gaynorr.github.io/AlphaSimR/articles/QuanGen.html}{Quantitative Genetics article} for
 #' background theory and its demonstration.
 #'
-#' See the \href{https://gaynorr.github.io/AlphaSimR/articles/GxE.html}{Genotype-by-Environment article} for
-#' the genotype-by-environment model
-#'
 #' @return
 #' If \code{pop} is a \code{\link{Pop-class}} or
 #' \code{\link{HybridPop-class}}, returns a numeric matrix of genetic
@@ -2041,7 +2012,7 @@ genicVarN = function(pop,simParam=NULL,nThreads=NULL){
 #' pop = newPop(founderPop, simParam=SP)
 #' gv(pop)
 #'
-#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4)
+#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4, simParam = SP)
 #'
 #' # Create a nested MultiPop
 #' mp1 = splitPop(
@@ -2059,10 +2030,7 @@ genicVarN = function(pop,simParam=NULL,nThreads=NULL){
 #'
 #' @export
 gv = function(pop, simplify = FALSE, level = 1L){
-  if (simplify && level < 1L) {
-    warning("`level` should be >= 1. Setting default `level=1`")
-    level = 1L
-  }
+  level = .simplifyLevel(simplify, level)
   calcPopValue(
     pop,
     FUN = function(x) x@gv,
@@ -2135,7 +2103,7 @@ gv = function(pop, simplify = FALSE, level = 1L){
 #' pop = newPop(founderPop, simParam=SP)
 #' pheno(pop)
 #'
-#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4)
+#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4, simParam = SP)
 #'
 #' # Create a nested MultiPop
 #' mp1 = splitPop(
@@ -2153,10 +2121,7 @@ gv = function(pop, simplify = FALSE, level = 1L){
 #'
 #' @export
 pheno = function(pop, simplify = FALSE, level = 1L){
-  if (simplify && level < 1L) {
-    warning("`level` should be >= 1. Setting default `level=1`")
-    level = 1L
-  }
+  level = .simplifyLevel(simplify, level)
   calcPopValue(
     pop,
     FUN = function(x) x@pheno,
@@ -2240,7 +2205,7 @@ pheno = function(pop, simplify = FALSE, level = 1L){
 #' ebv(pop)
 #'
 #' # Create a nested MultiPop
-#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4)
+#' pop2 = randCross(pop, nCrosses = 3, nProgeny = 4, simParam = SP)
 #' pop2@ebv = trtH2 * (pheno(pop2) - meanP(pop2))
 #' mp1 = splitPop(
 #'   pop2,
@@ -2257,10 +2222,8 @@ pheno = function(pop, simplify = FALSE, level = 1L){
 #'
 #' @export
 ebv = function(pop, simplify = FALSE, level = 1L){
-  if (simplify && level < 1L) {
-    warning("`level` should be >= 1. Setting default `level=1`")
-    level = 1L
-  }
+  .checkPopClass(pop, multiPop=TRUE)
+  level = .simplifyLevel(simplify, level)
   calcPopValue(
     pop,
     FUN = function(x) x@ebv,
@@ -2270,6 +2233,13 @@ ebv = function(pop, simplify = FALSE, level = 1L){
 }
 
 #' @title Calculate parent average
+#'
+#' @description
+#' Averages the values of each individual's mother and father, as recorded
+#' in the population. Individuals made by \code{\link{self}} or
+#' \code{\link{makeDH}} with \code{keepParents=TRUE}, the default, record
+#' the parents of the individual selfed rather than that individual, so
+#' their parent average is that of the earlier generation.
 #'
 #' @param pop \code{\link{Pop-class}} with individuals whose parent average
 #'   will be calculated
@@ -2301,19 +2271,15 @@ ebv = function(pop, simplify = FALSE, level = 1L){
 #'
 #' #Create population
 #' pop = newPop(founderPop, simParam=SP)
-#' pop2 = randCross(pop, nCrosses=10, nProgeny=2)
-#' parentAverage(pop2, parents = pop)
-#' parentAverage(pop2, mothers = pop, fathers = pop)
+#' pop2 = randCross(pop, nCrosses=10, nProgeny=2, simParam=SP)
+#' parentAverage(pop2, parents = pop, simParam = SP)
+#' parentAverage(pop2, mothers = pop, fathers = pop, simParam = SP)
 #'
 #' @export
 parentAverage = function(pop, parents = NULL, mothers = NULL, fathers = NULL,
                          use = "gv", simParam = NULL, nThreads=NULL) {
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   if (!is.null(parents)) {
     matchMothers = match(x = pop@mother, table = parents@id)
     matchFathers = match(x = pop@father, table = parents@id)
@@ -2390,19 +2356,15 @@ parentAverage = function(pop, parents = NULL, mothers = NULL, fathers = NULL,
 #'
 #' #Create population
 #' pop = newPop(founderPop, simParam=SP)
-#' pop2 = randCross(pop, nCrosses=10, nProgeny=2)
-#' mendelianSampling(pop2, parents = pop)
-#' mendelianSampling(pop2, mothers = pop, fathers = pop)
+#' pop2 = randCross(pop, nCrosses=10, nProgeny=2, simParam=SP)
+#' mendelianSampling(pop2, parents = pop, simParam = SP)
+#' mendelianSampling(pop2, mothers = pop, fathers = pop, simParam = SP)
 #'
 #' @export
 mendelianSampling = function(pop, parents = NULL, mothers = NULL, fathers = NULL,
                              use = "gv", simParam = NULL, nThreads=NULL) {
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   pa = parentAverage(pop = pop, parents = parents, mothers = mothers, fathers = fathers,
                      use = use, simParam = simParam, nThreads=nThreads)
   if (use %in% c("gv", "ebv", "pheno")) {
@@ -2439,6 +2401,10 @@ mendelianSampling = function(pop, parents = NULL, mothers = NULL, fathers = NULL
 #'
 #' @export
 nInd = function(pop){
+  # Checked only when the slot is missing, because nInd is called often
+  if(!.hasSlot(pop, "nInd")){
+    .checkPopClass(pop, hybridPop=TRUE)
+  }
   pop@nInd
 }
 

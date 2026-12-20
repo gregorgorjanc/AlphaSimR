@@ -4,23 +4,6 @@
 \alias{SimParam-rescaleTraits}
 \alias{SimParam$rescaleTraits}
 \title{Rescale traits}
-\arguments{
-\item{mean}{a vector of requested mean genetic values in the founder population}
-
-\item{var}{a vector of requested genetic variances in the founder population}
-
-\item{varEnv}{a vector of new environmental variances}
-
-\item{varGxE}{a vector of new GxE variances}
-
-\item{useVarA}{if \code{TRUE}, scale genotypic effects to achieve
-the requested additive genetic variance (variance of breeding values)
-in the founder population.
-If \code{FALSE}, use total genetic variance (variance of genetic values).}
-
-\item{nThreads}{number of threads to use if OpenMP is available.
-If \code{NULL}, the number is obtained from \code{self$nThreads}.}
-}
 \description{
 Linearly scales all traits to achieve desired
 values of means and variances in the founder population.
@@ -30,8 +13,44 @@ By default the founder population is the population used to
 initialize the SimParam object. This population can be changed by
 replacing the population in the founderPop slot. You must run
 \code{\link{resetPop}} on any existing populations to obtain the
-new trait values.
+new trait values. The error variances are not rescaled, so set them
+again with \code{\link[=SimParam-setVarE]{setVarE}} before generating
+phenotypes.
 }
+\section{Usage}{
+
+\preformatted{SP$rescaleTraits(
+  mean = 0,
+  var = 1,
+  varEnv = NULL,
+  varGxE = NULL,
+  useVarA = TRUE,
+  nThreads = NULL
+)}
+}
+
+\section{Arguments}{
+
+\describe{
+  \item{\code{mean}}{a vector of requested mean genetic values in the
+    founder population, one per trait or a single value for every trait}
+  \item{\code{var}}{a vector of requested genetic variances in the
+    founder population, one per trait or a single value for every trait}
+  \item{\code{varEnv}}{a vector of new environmental variances for traits
+    with GxE. If \code{NULL}, 0 is used unless \code{varGxE} is also
+    \code{NULL}.}
+  \item{\code{varGxE}}{a vector of new GxE variances. If \code{NULL},
+    1e-6 is used unless \code{varEnv} is also \code{NULL}. When both are
+    \code{NULL}, the GxE effects are left as they are.}
+  \item{\code{useVarA}}{if \code{TRUE}, scale genotypic effects to achieve
+    the requested additive genetic variance (variance of breeding values)
+    in the founder population.
+    If \code{FALSE}, use total genetic variance (variance of genetic values).}
+  \item{\code{nThreads}}{number of threads to use if OpenMP is available.
+    If \code{NULL}, the number is obtained from \code{self$nThreads}.}
+}
+}
+
 \examples{
 #Create founder haplotypes
 founderPop = quickHaplo(nInd=10, nChr=1, segSites=10)
@@ -55,11 +74,3 @@ meanG(pop)
 \seealso{
 \code{\link{SimParam}}, which lists every method
 }
-\usage{\special{SP$rescaleTraits(
-  mean = 0,
-  var = 1,
-  varEnv = 0,
-  varGxE = 1e-06,
-  useVarA = TRUE,
-  nThreads = NULL
-)}}

@@ -26,11 +26,7 @@ writeRecords = function(pop,dir,snpChip=1,useQtl=FALSE,
                         includeHaplo=FALSE,append=TRUE,simParam=NULL,
                         nThreads=NULL){
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   snpChip = as.integer(snpChip)
   dir = normalizePath(dir, mustWork=TRUE)
   if(!append){
@@ -88,29 +84,20 @@ writeRecords = function(pop,dir,snpChip=1,useQtl=FALSE,
   #Write genotype.txt, unless snpChip=0
   if(snpChip!=0){
     if(useQtl){
-      writeGeno(pop@geno,simParam$traits[[snpChip]]@lociPerChr,
-                simParam$traits[[snpChip]]@lociLoc,
-                file.path(dir,"genotype.txt"),nThreads)
-      if(includeHaplo){
-        writeOneHaplo(pop@geno,simParam$traits[[snpChip]]@lociPerChr,
-                      simParam$traits[[snpChip]]@lociLoc,1L,
-                      file.path(dir,"haplotype1.txt"),nThreads)
-        writeOneHaplo(pop@geno,simParam$traits[[snpChip]]@lociPerChr,
-                      simParam$traits[[snpChip]]@lociLoc,2L,
-                      file.path(dir,"haplotype2.txt"),nThreads)
-      }
+      loci = simParam$traits[[snpChip]]
     }else{
-      writeGeno(pop@geno,simParam$snpChips[[snpChip]]@lociPerChr,
-                simParam$snpChips[[snpChip]]@lociLoc,
-                file.path(dir,"genotype.txt"),nThreads)
-      if(includeHaplo){
-        writeOneHaplo(pop@geno,simParam$snpChips[[snpChip]]@lociPerChr,
-                      simParam$snpChips[[snpChip]]@lociLoc,1L,
-                      file.path(dir,"haplotype1.txt"),nThreads)
-        writeOneHaplo(pop@geno,simParam$snpChips[[snpChip]]@lociPerChr,
-                      simParam$snpChips[[snpChip]]@lociLoc,2L,
-                      file.path(dir,"haplotype2.txt"),nThreads)
-      }
+      loci = simParam$snpChips[[snpChip]]
+    }
+    # Decoded first if pop is stored by founder haplotype
+    genoRead = .decodedGeno(pop, loci@lociPerChr, loci@lociLoc, simParam,
+                            nThreads)
+    writeGeno(genoRead$geno,genoRead$lociPerChr,genoRead$lociLoc,
+              file.path(dir,"genotype.txt"),nThreads)
+    if(includeHaplo){
+      writeOneHaplo(genoRead$geno,genoRead$lociPerChr,genoRead$lociLoc,1L,
+                    file.path(dir,"haplotype1.txt"),nThreads)
+      writeOneHaplo(genoRead$geno,genoRead$lociPerChr,genoRead$lociLoc,2L,
+                    file.path(dir,"haplotype2.txt"),nThreads)
     }
   }
 }

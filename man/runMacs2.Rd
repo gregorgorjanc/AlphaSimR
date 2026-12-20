@@ -48,7 +48,9 @@ in increasing order, corresponding to \code{histNe}. The present size
 
 \item{inbred}{should founder individuals be inbred by replicating their
 whole-chromosome haplotypes (see also \code{ploidy}).
-This creates fully homozygous founders without simulating a history of selfing.}
+This creates fully homozygous founders without simulating a history of selfing.
+MaCS needs at least two haplotypes, so \code{nInd} must then be at
+least 2.}
 
 \item{split}{an optional historic population split in terms of generations ago}
 
@@ -84,6 +86,10 @@ offered by this argument. The default demographic model matches
 \details{
 See the \href{https://gaynorr.github.io/AlphaSimR/articles/DemographicModels.html}{Demographic Models article} for
 further information on \code{runMacs2} and demographic models.
+
+As with \code{\link{runMacs}}, results from a seed are reproducible on
+the same platform but not necessarily across platforms; see the details
+of \code{\link{runMacs}}.
 }
 \examples{
 # Creates a population of 10 outbred individuals

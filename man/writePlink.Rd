@@ -13,7 +13,8 @@ writePlink(
   useQtl = FALSE,
   simParam = NULL,
   nThreads = NULL,
-  ...
+  ...,
+  onMissing = NULL
 )
 }
 \arguments{
@@ -44,6 +45,14 @@ If \code{NULL}, the number is obtained from \code{simParam$nThreads}.}
 
 \item{...}{additional arguments if using a function for 
 traits}
+
+\item{onMissing}{what to do when individuals have no value for the
+trait. "error" stops, because a missing value usually means that
+phenotypes were never set. "warning" writes PLINK's code for a missing
+phenotype, -9, and warns, and "none" does so silently. If \code{NULL},
+the value of \code{simParam$onMissing} is used, which is "error" unless
+it has been changed. This argument occurs after ..., so the argument
+name must be matched exactly.}
 }
 \description{
 Writes a Pop-class to PLINK PED and MAP files. The arguments 
@@ -54,8 +63,15 @@ position. This is because AlphaSimR doesn't track base pair
 positions, only relative positions for the loci used in the 
 simulation.
 }
+\details{
+The phenotype is written to the sixth column of the .ped file. PLINK
+reads -9 there as missing, so a recorded value that would be written as
+-9 is an error. PLINK treats the column as a quantitative trait when any
+value is outside -9, 0, 1 and 2; otherwise it reads the column as
+case/control, where 1 is unaffected, 2 is affected and 0 is also
+missing.
+}
 \examples{
-\dontrun{
 #Create founder haplotypes
 founderPop = quickHaplo(nInd=10, nChr=1, segSites=15)
 
@@ -68,9 +84,10 @@ SP$addSnpChip(nSnpPerChr=5)
 SP$setVarE(h2=0.5)
 
 #Create population
-pop = newPop(rawPop = founderPop)
+pop = newPop(rawPop = founderPop, simParam = SP)
 
-# Write out PLINK files
-writePlink(pop, baseName="test")
-}
+# Write out PLINK files, here to a temporary directory
+baseName = file.path(tempdir(), "test")
+writePlink(pop, baseName=baseName, simParam=SP)
+\dontshow{unlink(Sys.glob(paste0(baseName, ".*")))}
 }

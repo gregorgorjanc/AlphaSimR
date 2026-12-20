@@ -1,6 +1,9 @@
 url: https://gaynorr.github.io/AlphaSimR/
 template:
   bootstrap: 5
+  # MathJax, unlike the default MathML, shows the \tag{} numbers that the
+  # traits article's prose cites its equations by.
+  math-rendering: mathjax
 
 reference:
 - title: Simulation parameters
@@ -21,6 +24,7 @@ reference:
   - SimParam-setTrackPed
   - SimParam-setTrackRec
   - SimParam-resetPed
+  - SimParam-pruneGenomes
   - SimParam-addTraitA
   - SimParam-addTraitAD
   - SimParam-addTraitAE
@@ -79,6 +83,7 @@ reference:
   - flattenMultiPop
   - unnameMultiPop
   - resetPop
+  - densifyPop
   - attrition
   - isPop
   - nInd
@@ -123,12 +128,14 @@ reference:
   - selectWithinFam
   - selectOP
   - selectPop
-  - selectOCS
+  - selectMultiPop
+  - selectOC
   - selIndex
   - smithHazel
   - selInt
   - usefulness
   - calcPopValue
+  - calcPopSummary
 
 - title: Genomic and pedigree prediction
   desc: >
@@ -155,9 +162,6 @@ reference:
   - solveRRBLUP
   - solveRRBLUPMV
   - solveRRBLUPMK
-  - solveRRBLUP_EM
-  - solveRRBLUP_EM2
-  - solveRRBLUP_EM3
 
 - title: Values of individuals
   desc: >
@@ -198,17 +202,11 @@ reference:
   - genicVarN
   - popVar
 
-- title: Genotypes, haplotypes and maps
+- title: Genotypes, haplotypes, allele frequencies and maps
   contents:
-  - pullSegSiteGeno
-  - pullSegSiteHaplo
-  - pullQtlGeno
-  - pullQtlHaplo
-  - pullSnpGeno
-  - pullSnpHaplo
-  - pullMarkerGeno
-  - pullMarkerHaplo
-  - pullIbdHaplo
+  - pullGeno
+  - pullHaplo
+  - pullAf
   - setMarkerHaplo
   - getGenMap
   - getQtlMap
@@ -252,7 +250,11 @@ reference:
 
 - title: Deprecated
   contents:
+  - fastRRBLUP
   - RRBLUP2
   - RRBLUP_D2
   - RRBLUP_GCA2
   - RRBLUP_SCA2
+  - solveRRBLUP_EM
+  - solveRRBLUP_EM2
+  - solveRRBLUP_EM3

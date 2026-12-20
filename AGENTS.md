@@ -13,13 +13,24 @@ toolchain nothing you write can be verified: once a change has been agreed
 and made, say plainly what has not been built or run and what the
 maintainer needs to do.
 
-**Do not add dependencies.** `Depends` is R (>= 4.0.0); `Imports` is
+**Develop new features on a feature branch.** `devel` is the development
+branch and `master` the release branch. Start a feature from an up-to-date
+`devel` on a branch of its own, named for the feature, and bring it back
+into `devel` through a pull request. Do not commit feature work directly
+to `devel` or `master`.
+
+**Do not add dependencies.** `Depends` is R (>= 4.4.0); `Imports` is
 `Rcpp`, `Rdpack`, `methods`, `R6` and `Matrix`; `LinkingTo` is `Rcpp`,
 `RcppArmadillo`, `BH` and `dqrng`; `Suggests` is `knitr`, `rmarkdown` and
 `testthat`. That list is a decision rather than an accident, and adding to
 it needs discussing first. `Matrix` provides the sparse Cholesky
 factorization used by pedigree BLUP; it is a recommended package that
-ships with R.
+ships with R. `Imports` needs Matrix 1.6-0 or later, and current CRAN
+Matrix needs R 4.4, so 4.4.0 is the oldest R on which the package installs
+without fetching an archived Matrix. R 4.3.2 ships Matrix 1.6 as well, but
+`R CMD check --as-cran` warns when the R version in `Depends` has a patch
+level other than zero, so 4.3.2 cannot be named. That is why `Depends`
+names 4.4.0.
 
 **Mark AI-generated text posted to GitHub.** Anything an agent writes and
 posts to an issue or a discussion, whether it starts a thread or replies
@@ -58,8 +69,15 @@ and `HybridPop`, in `R/Class-HybridPop.R`, is separate from all of them.
   from R's state, and randomness inside a call comes from substreams of it
   rather than from R.
 - `.github/workflows/` holds `R-CMD-check.yaml`, `pkgdown.yaml`,
-  `test-coverage.yaml` and `document.yaml`. Only the last of these writes
-  to the repository; see Generated files.
+  `test-coverage.yaml`, `document.yaml` and `rhub.yaml`. `document.yaml`
+  checks the generated documentation and commits nothing; see Generated
+  files. `pkgdown.yaml`
+  builds the site for pushes and pull requests to `devel` and `master`, but
+  deploys it to `gh-pages` only from `master` and releases. `R-CMD-check.yaml`
+  includes a job on the oldest R allowed by `Depends` in `DESCRIPTION`, so a
+  change to one needs the other. `rhub.yaml` runs only by hand and by
+  default runs the sanitizer and valgrind checks CRAN applies to compiled
+  code.
 - `vignettes/articles/` is built by pkgdown but not woven by `R CMD build`,
   because vignette subdirectories are not searched. Its code still has to
   run when the site is built.
@@ -74,10 +92,8 @@ old-style files; in `R/phenotypes.R` and `R/popSummary.R` the two styles
 are at about parity. Follow the function you are working in rather than the
 file as a whole.
 
-Six files carry `# fmt: skip file` on their first line: `R/AlphaSimR.R`,
-`R/Class-Pop.R`, `R/mergePops.R`, `R/popSummary.R`,
-`tests/testthat/test-mergePops.R` and `tests/testthat/test-popSummary.R`.
-Do not add or remove the marker.
+The package does not use an automatic formatter, so do not reformat code
+beyond the lines a change needs.
 
 Comments explain *why*, in full prose sentences, in `src/` as well as `R/`.
 
@@ -103,8 +119,8 @@ changed and nothing else did.
 
 None of these produces an error, and most will not fail an existing test.
 
-**Reproducibility depends on the order of operations, and no test defends
-it.** A simulation run from a fixed seed must give the same answer. Random
+**Reproducibility depends on the order of operations.** A simulation run
+from a fixed seed must give the same answer. Random
 numbers are consumed as individuals are made, so changing the order in
 which crosses happen, or how many individuals one call produces, changes
 every seeded result. A crossing call builds `nChr * countBlocks(n)` RNG
@@ -118,13 +134,29 @@ Separately, `.newPop` draws from R's own stream: `sample()` for sex when
 `sexes` is `"yes_rand"`, and whatever `setPheno` uses. So R's stream
 advances once per population built, on top of the C++ substreams.
 
-There is no stored expected output anywhere in the package: no
-`tests/testthat/_snaps`, no `expect_snapshot`, no fixtures.
 `tests/testthat/test-reproducibility.R` only compares one run against
 another run in the same build — the same seed twice, and one thread against
 two — and the thread comparisons skip themselves when only one thread is
-available. A change that moves the RNG stream therefore passes the entire
-suite. Review and a `NEWS.md` entry are the only defense.
+available. `tests/testthat/test-seededResults.R` is what catches a moved
+stream: it runs the seeded scenarios in `helper-seededResults.R` and
+compares them with stored values, exactly for genotype checksums,
+identifiers and sexes, and with a tolerance for effects, genetic values
+and phenotypes. If a change moves them on purpose, regenerate the stored
+values as the helper describes, never loosen the comparison, and list the
+change under "Changes to results from a seed" in `NEWS.md`. The scenarios
+cover `quickHaplo` founders, trait sampling, phenotypes, crossing,
+selection, doubled haploids, selfing, pedigree drops, mutation,
+recombination tracking, polyploid meiosis, and a one-trait `RRBLUP_D` fit
+by conjugate gradient, whose REML draws from the C++ generator. They do
+not cover `runMacs`, whose output can differ in the last bits between
+platforms, the fits of several traits by conjugate gradient, whose
+estimates differ by about 1e-6 between BLAS libraries, or the other
+genomic and pedigree prediction models, so a change there still needs
+review. The stored values hold only on x86-64, where Windows and Linux
+agree exactly: on Apple Silicon, meiosis gives different results, most
+likely because clang fuses multiply-adds on arm64. The comparison is
+therefore skipped on other architectures and on CRAN, and regenerated
+values must come from an x86-64 machine.
 
 **Results must not depend on `nThreads`.** The invariant is the constant in
 `src/misc.h`:
@@ -156,7 +188,7 @@ way: `pedigreeCross` refuses the recombination settings `v`, `p` and
 `quadProb` when it is given a `Pop` for exactly this reason. Some fields
 are plain entries in the R6 `public` list, including those three, and
 others are active bindings over `private` ones with validation attached.
-Check which kind a neighbouring field is before adding one.
+Check which kind a neighboring field is before adding one.
 
 **Build new individuals with `.newPop`, not with `new("Pop", ...)`.**
 `.newPop` derives each individual's `iid` from `simParam$lastId` and then
@@ -166,7 +198,10 @@ counter on. Constructing a `Pop` directly for individuals that do not yet
 exist skips all of that and leaves the ID counter and the recorded pedigree
 quietly out of step. Constructing one directly is fine where no new
 individuals are involved, which is why `newEmptyPop` and `mergePops` both
-do it.
+do it. Inside the package, build a `RawPop` or a `Pop` with `.buildPop`
+rather than `new()`. It runs the same validity checks and gives the same
+errors, but `new()` spends most of its time in the machinery around the
+checks, and that made up most of the cost of making a few individuals.
 
 Calling the recorders by hand is riskier than it looks. `addToRec` and
 `addToPed` infer the count from `lastId - simParam$lastId` and reject a
@@ -210,15 +245,19 @@ consistent with each other.
 
 ## Generated files
 
-`man/*.Rd` and `NAMESPACE` are generated from roxygen comments, and
-`.github/workflows/document.yaml` regenerates them on every push that
-touches `R/**`, committing `man/`, `NAMESPACE` and `DESCRIPTION` back to
-the branch. So `man/` in a working tree may lag behind the roxygen above
-it, and that is normal rather than something to fix by hand. The workflow
-installs whatever roxygen is current, so it can rewrite the
-`Config/roxygen2/version` pin in `DESCRIPTION` even though nothing else
-should edit that file. If you document locally, use the pinned version; a
-different one rewrites every `.Rd` and buries the real change in the diff.
+`man/*.Rd` and `NAMESPACE` are generated from roxygen comments, and they
+are committed together with the roxygen change that produces them.
+`.github/workflows/document.yaml` runs roxygen, at the version pinned by
+`Config/roxygen2/version` in `DESCRIPTION`, on pushes and pull requests
+that touch `R/`, `man/`, `NAMESPACE` or `DESCRIPTION`, and fails with
+the difference when the committed files are not what it generates. It
+does not commit them itself: `devel` and `master` accept changes only
+through pull requests, so GitHub refuses a push from a workflow. So after
+changing roxygen comments, including adding an internal function with
+roxygen of its own, regenerate the documentation and commit it. Use the
+pinned version; a different one rewrites every `.Rd` and buries the real
+change in the diff. Use roxygen's default loader, as the workflow does,
+not `load_installed`, for the reason given in the next paragraph.
 
 The `[` and `[<-` methods of the population classes in `R/Class-Pop.R`
 and `R/Class-HybridPop.R` carry an explicit `@aliases` in the short form,
@@ -271,6 +310,28 @@ map first; otherwise the genetic map comes out wrong without any error.
   occasionally. `skip_if(getNumThreads() < 2)` or `skip_if_not` guards
   anything that compares thread counts.
 - Internal functions are tested through `AlphaSimR:::`.
+- Never pass a negative number or `NA` to a C++ argument declared with an
+  unsigned type, such as `arma::uvec`, `arma::uword` or `unsigned int`,
+  not even to test that the C++ code refuses it. Rcpp converts the value
+  before the function runs, and converting a negative number or `NA` to an
+  unsigned type is undefined behavior. On an ordinary build the value wraps
+  around to a huge number, the range check rejects it, and the test
+  passes, but CRAN's sanitizer checks report it, and CRAN asks for that to
+  be fixed. Test the lower bound with zero instead. If the C++ code has to
+  refuse negative values itself, the argument must have a signed type,
+  such as `int` or `arma::Col<int>`. The R functions users call should
+  reject such values before calling the C++ code. The sanitizer reports
+  each source location only once per run, and all of these conversions
+  happen on the same line of Rcpp, so a sanitizer log shows only the first
+  such call. Removing it reveals the next one.
+- The package reads no `options()`. Settings that only tests change, such
+  as the exact traces and tolerances of the conjugate gradient REML, are
+  arguments of internal functions, `fastRemlControl` and `fastDeflation`,
+  that the models call with their defaults. A test reaches other values by
+  replacing the function with testthat's mocking, through the helpers at
+  the top of `tests/testthat/test-GS.R`, which undo it when the test or
+  expression ends. Do not add an option for this: one a test forgets to
+  restore changes every test after it.
 - Larger test files divide blocks into sections with numbered banner
   comments, and most block names carry an uppercase tag naming the
   behavior under test, as in `test_that("EXTEND a parent used once ...")`.
@@ -314,10 +375,35 @@ behavior. This supplements the existing tests and R CMD check.
 ## Finishing a change
 
 Add an entry to `NEWS.md` under its top heading for anything a user would
-notice. Do not edit `Version` or `Date` in `DESCRIPTION`; the maintainer
-sets those. `Version` in `DESCRIPTION` and the top heading of `NEWS.md` are
-kept in step for releases and may drift apart on the development branch, so
-a difference between those two is not a bug to fix.
+notice.
+
+**Bump the development version once per branch.** A development version
+is the last release with a fourth component counting up from 9001: after
+release 3.0.1 come 3.0.1.9001, 3.0.1.9002 and so on. A branch bound for
+`devel` sets `Version` in `DESCRIPTION` to the next one, `Date` to the
+day of the bump, and the top heading of `NEWS.md` to the same number, as
+in `# AlphaSimR 3.0.1.9002`. If that heading still names the last
+release, start a new section above it for the development version rather
+than adding to the release's. Bump once, when the branch is ready for its
+pull request; later commits on the same branch do not bump again. Two
+branches cut from the same `devel` pick the same number, so just before
+opening the pull request, and again before it merges if `devel` has
+moved, check the version on `devel` and set the branch's to the one after
+it, with that day's date. Never set a release number such as 3.0.2 or
+3.1.0: the maintainer chooses those, and the bump after a release starts
+again at 9001.
+
+The top section of `NEWS.md` describes the development version against the
+last release, which is `master`, not against earlier states of `devel`.
+Check `master` before writing or revising an entry. Something added on
+`devel` and then changed, fixed or moved there gets one entry describing it
+as new, and a bug that never reached `master` gets no entry at all. Before
+editing an existing entry, check that it too is still true against
+`master`. Write an entry in a sentence or two about what a user would
+notice, and leave implementation details and timings to the help pages and
+commit messages. The section is grouped under `##` headings; put a change
+in the one it belongs to, and list anything that makes a seeded simulation
+give different results under "Changes to results from a seed".
 
 A new help topic needs a place in the `reference:` index of
 `_pkgdown.yml`, which groups the website's function reference by topic

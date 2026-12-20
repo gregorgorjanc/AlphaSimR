@@ -15,9 +15,22 @@
 #' The object is then changed through its methods, such as
 #' \code{SP$addTraitA()}, each of which has its own help page.
 #'
-#' @evalRd .simParamUsage("initialize", call="SimParam$new")
+#' @eval .simParamUsage("initialize", call="SimParam$new")
 #'
-#' @param founderPop an object of \code{\link{MapPop-class}}
+#' @section Arguments:
+#' \describe{
+#'   \item{\code{founderPop}}{an object of \code{\link{MapPop-class}}}
+#'   \item{\code{genoStorage}}{how populations store their genotypes, fixed
+#'     for the life of the simulation. With \code{"dense"}, the default,
+#'     each population holds its own genotypes. With \code{"founder"},
+#'     which is experimental, the SimParam holds the founders' haplotypes
+#'     and, for every individual, the founder haplotype segments its
+#'     chromosomes are made of, and a population holds only a key to each
+#'     of its individuals. Such a population can only be used with the
+#'     SimParam that created it; see
+#'     \code{\link[=SimParam-pruneGenomes]{pruneGenomes()}} and the
+#'     \href{https://gaynorr.github.io/AlphaSimR/articles/GenotypeStorage.html}{Genotype Storage article}.}
+#' }
 #'
 #' @details
 #' \subsection{Methods by task}{
@@ -26,7 +39,8 @@
 #'     \code{\link[=SimParam-setSexes]{setSexes()}},
 #'     \code{\link[=SimParam-setTrackPed]{setTrackPed()}},
 #'     \code{\link[=SimParam-setTrackRec]{setTrackRec()}},
-#'     \code{\link[=SimParam-resetPed]{resetPed()}}}
+#'     \code{\link[=SimParam-resetPed]{resetPed()}},
+#'     \code{\link[=SimParam-pruneGenomes]{pruneGenomes()}}}
 #'   \item{Adding traits}{
 #'     \code{\link[=SimParam-addTraitA]{addTraitA()}},
 #'     \code{\link[=SimParam-addTraitAD]{addTraitAD()}},
@@ -62,8 +76,10 @@
 #'     \code{\link[=SimParam-rescaleTraits]{rescaleTraits()}}}
 #' }
 #' The methods \code{addToRec()}, \code{ibdHaplo()},
-#' \code{updateLastId()} and \code{addToPed()} are for use by
-#' AlphaSimR itself and are not documented.
+#' \code{updateLastId()}, \code{addToPed()}, \code{addFounderGenomes()},
+#' \code{addGenomes()}, \code{addEditedGenomes()}, \code{genomes()} and
+#' \code{decodeGeno()} are for use by AlphaSimR itself and are not
+#' documented.
 #' }
 #'
 #' @examples
@@ -120,7 +136,16 @@ SimParam = R6Class(
     #' @field invalidSnp list of segregating sites that aren't valid SNP
     invalidSnp = "list",
 
-    #' @field founderPop founder population used for variance scaling
+    #' @field founderPop reference population used for variance scaling.
+    #' It starts as the \code{\link{MapPop-class}} the SimParam was
+    #' created with, and new traits are scaled against it. It can be
+    #' replaced by a \code{\link{Pop-class}} from the same simulation,
+    #' such as the population at the end of a burn-in, and
+    #' \code{\link[=SimParam-rescaleTraits]{rescaleTraits}} then scales
+    #' the traits against that population. This is for advanced use: every
+    #' existing population must then be updated with \code{\link{resetPop}},
+    #' which clears phenotypes and EBVs, and the error variances must be
+    #' set again with \code{\link[=SimParam-setVarE]{setVarE}}.
     founderPop = "MapPop",
 
     #' @field finalizePop function applied to newly created populations.
@@ -135,10 +160,6 @@ SimParam = R6Class(
     #' 4) The return is a \code{\link{Pop-class}} object.
     #' See \code{\link{asCategorical}} for an example.
     finalizePop = "function",
-
-    #' @field allowEmptyPop if true, population arguments with nInd=0 will
-    #' return an empty population with a warning instead of an error.
-    allowEmptyPop = "logical",
 
     #' @field finalizePheno function applied to newly generated phenotype values.
     #' It is run as the last step of generating new phenotype values and
@@ -160,12 +181,16 @@ SimParam = R6Class(
     #' 5) The return is a matrix of phenotype values that will form the new
     #'    \code{pop@pheno}, so the function should not change column or
     #'    row order.
+    #' When \code{\link{setPheno}} sets only some traits, only the columns
+    #' of those traits are taken from the return; the other traits keep
+    #' their stored values, so they are not transformed twice.
     #' See \code{\link{asCategorical}} for an example.
     finalizePheno = "function",
 
-    initialize = function(founderPop){
+    initialize = function(founderPop, genoStorage=c("dense","founder")){
       stopifnot("founderPop must be a MapPop, such as one made by runMacs, quickHaplo or importHaplo"=
                   is(founderPop, "MapPop"))
+      genoStorage = match.arg(genoStorage)
 
       # Public items
       self$nThreads = getNumThreads()
@@ -177,7 +202,6 @@ SimParam = R6Class(
       self$invalidSnp = rep(list(integer()), founderPop@nChr) # All eligible
       self$founderPop = founderPop
       self$finalizePop = function(pop, ...){return(pop)}
-      self$allowEmptyPop = FALSE # Empty populations trigger an error
       self$finalizePheno = function(pheno, ...){return(pheno)}
 
       # Private items
@@ -195,9 +219,9 @@ SimParam = R6Class(
       private$.maleGenLen = NULL
       private$.lastId = 0L
       private$.isTrackPed = FALSE
-      private$.pedigree = matrix(NA_integer_,nrow=0,ncol=3)
+      private$.pedigree = list(matrix(NA_integer_,nrow=0,ncol=3))
       private$.isTrackRec = FALSE
-      private$.recHist = list()
+      private$.recHist = list(list())
       private$.varA = numeric()
       private$.varG = numeric()
       private$.varE = numeric()
@@ -205,11 +229,23 @@ SimParam = R6Class(
       private$.lastHaplo = 0L
       private$.hasHap = logical()
       private$.hap = list()
-      private$.isFounder = logical()
+      private$.isFounder = list(logical())
       private$.pedF = numeric()
       private$.pedResets = integer()
       private$.activeQtl = NULL
       private$.qtlIndex = list()
+      # The genome store, used only when genoStorage is "founder". It is
+      # chosen here and never changed, because populations made under one
+      # setting cannot be read under the other.
+      private$.genoStorage = genoStorage
+      private$.onShortfall = "warning"
+      private$.onMissing = "error"
+      private$.hapChunks = list()
+      private$.hapChunk = integer()
+      private$.hapCol = integer()
+      private$.hapOrigin = integer()
+      private$.genomes = list(list())
+      private$.genomeTag = list(integer())
 
       invisible(self)
     },
@@ -239,19 +275,48 @@ SimParam = R6Class(
     },
 
     resetPed =function(lastId=0L){
+      if(!is.numeric(lastId) || length(lastId)!=1L || is.na(lastId) ||
+         lastId<0 || lastId!=round(lastId)){
+        stop("lastId must be a single whole number of zero or more",
+             call.=FALSE)
+      }
+      # Stored as an integer, because new individuals' iids are counted on
+      # from it and a Pop holds its iids as integers
+      lastId = as.integer(lastId)
+      # Moving forward would leave the pedigree, whose rows are matched to
+      # iids by position, a row short for every iid skipped, and the next
+      # individuals would be recorded against the wrong iids
+      if(lastId>private$.lastId){
+        stop("lastId cannot be greater than the current lastId, ",
+             private$.lastId, call.=FALSE)
+      }
       private$.lastId = lastId
       # Kept for pedigree BLUP fits, which must not match individuals that
       # take the iids of discarded ones; see pedResets
-      private$.pedResets = c(private$.pedResets, as.integer(lastId))
-      private$.pedigree = private$.pedigree[0:lastId,,drop=FALSE]
-      if(private$.isTrackRec){
-        private$.recHist = private$.recHist[0:lastId]
+      private$.pedResets = c(private$.pedResets, lastId)
+      # The pedigree, recombination histories and haplotype records only
+      # have entries for individuals made while they were tracked, which is
+      # none at all when they are not, so each is cut back only if it
+      # reaches past lastId. Indexing a shorter one by lastId would fail,
+      # or pad it with missing values.
+      if(.countRecords(private$.pedigree)>lastId){
+        ped = private$.joined(".pedigree")
+        private$.pedigree = list(ped[seq_len(lastId),,drop=FALSE])
+      }
+      if(.countRecords(private$.recHist)>lastId){
+        recHist = private$.joined(".recHist")
+        private$.recHist = list(recHist[seq_len(lastId)])
       }
       # .hasHap, .isFounder and .hap are indexed by iid, so they have to be
       # cut back with the pedigree. Left in place, the next individual to
       # take a reused iid inherits the old individual's haplotype record.
-      private$.hasHap = private$.hasHap[seq_len(lastId)]
-      private$.isFounder = private$.isFounder[seq_len(lastId)]
+      if(length(private$.hasHap)>lastId){
+        private$.hasHap = private$.hasHap[seq_len(lastId)]
+      }
+      if(.countRecords(private$.isFounder)>lastId){
+        isFounder = private$.joined(".isFounder")
+        private$.isFounder = list(isFounder[seq_len(lastId)])
+      }
       if(length(private$.hap)>lastId){
         private$.hap = private$.hap[seq_len(lastId)]
       }
@@ -261,6 +326,70 @@ SimParam = R6Class(
       if(lastId==0L){
         private$.lastHaplo = 0L
       }
+      # The genome store is left alone. Its keys are never handed out
+      # twice, so a population made before the reset still reads its own
+      # genotypes after it. Freeing the store's memory is the job of
+      # pruneGenomes, which is told which populations are still wanted.
+      invisible(self)
+    },
+
+    pruneGenomes = function(...){
+      if(!.isFounderStorage(self)){
+        stop("pruneGenomes is only used when genoStorage is \"founder\"")
+      }
+      keep = .collectGenomeKeys(list(...))
+      # founderPop may have been replaced by a population of this
+      # simulation, which traits are scaled against, so it is always kept.
+      # One that holds its own genotypes, as densifyPop gives, needs
+      # nothing kept in the store.
+      if(is(self$founderPop, "Pop") && .isGenomeKeys(self$founderPop@geno)){
+        keep = .collectGenomeKeys(list(keep, self$founderPop))
+      }
+      # Refuse anything this SimParam did not make, rather than pruning
+      # and leaving the caller to believe it was kept
+      self$genomes(keep$key, keep$tag)
+
+      # Genomes no longer wanted. They are set to NULL rather than removed,
+      # because a key is the genome's index in the list.
+      genomes = private$.joined(".genomes")
+      isKept = logical(length(genomes))
+      isKept[keep$key] = TRUE
+      genomes[!isKept] = list(NULL)
+      private$.genomes = list(genomes)
+
+      # Founder haplotypes no longer used by any kept genome
+      isUsed = logical(length(private$.hapChunk))
+      isUsed[genomeHaps(genomes[isKept])] = TRUE
+      for(chunk in seq_along(private$.hapChunks)){
+        if(is.null(private$.hapChunks[[chunk]])){
+          next
+        }
+        inChunk = which(private$.hapChunk %in% chunk)
+        used = inChunk[isUsed[inChunk]]
+        if(length(used)==0L){
+          private$.hapChunks[chunk] = list(NULL)
+        }else if(length(used)<length(inChunk)){
+          # Copy the haplotypes still in use into a smaller chunk. Each
+          # chromosome of a chunk is a raw array whose first dimension is
+          # the number of bytes in a haplotype, and its haplotypes are the
+          # columns of that array taken as a matrix, whether it was stored
+          # as one or as genotypes of nBytes by ploidy by nInd.
+          oldCol = private$.hapCol[used]
+          private$.hapChunks[[chunk]] = lapply(private$.hapChunks[[chunk]],
+                                               function(x){
+            # A chunk made by an edit holds alleles on one chromosome only
+            if(length(x)==0L){
+              return(x)
+            }
+            nBytes = dim(x)[1]
+            dim(x) = c(nBytes, length(x)%/%nBytes)
+            x[, oldCol, drop=FALSE]
+          })
+          private$.hapCol[used] = seq_along(used)
+        }
+      }
+      private$.hapChunk[!isUsed] = NA_integer_
+      private$.hapCol[!isUsed] = NA_integer_
       invisible(self)
     },
 
@@ -357,6 +486,19 @@ SimParam = R6Class(
 
     setFounderHap = function(hapMap){
       n = length(hapMap)
+      # The haplotypes replace the records of the founders, so the founders
+      # must already exist and be the only individuals recorded. Set before
+      # them, the founders' own records are appended after these, and every
+      # later individual is read from the record of another.
+      if(!private$.isTrackRec){
+        stop("setFounderHap needs recombination tracking; turn it on with ",
+             "setTrackRec(TRUE) before creating the founders")
+      }
+      if(private$.lastId!=n || .countRecords(private$.isFounder)!=n){
+        stop("setFounderHap must be called after the ", n, " founders are ",
+             "created and before any other individuals; ",
+             private$.lastId, " individuals have been created")
+      }
       if(is.null(names(hapMap))){
         iid = seq_len(n)
       }else{
@@ -370,7 +512,7 @@ SimParam = R6Class(
       hap[iid] = packHist(hapMap)
       private$.hap = hap
       private$.hasHap = rep(TRUE, n)
-      private$.isFounder = rep(FALSE, n)
+      private$.isFounder = list(rep(FALSE, n))
       invisible(self)
     },
 
@@ -453,6 +595,18 @@ SimParam = R6Class(
                   vapply(potSnp,length,integer(1))>=nSnpPerChr)
       stopifnot("structure must have one column per SNP, sum(nSnpPerChr)"=
                   dim(structure)[2]==sum(nSnpPerChr))
+      # structure indexes the SNPs below, so 0 and 1 have to become FALSE
+      # and TRUE. As numbers they would select the first SNP once for each
+      # 1 and drop every 0.
+      if(is.numeric(structure)){
+        if(!all(structure %in% c(0,1))){
+          stop("structure must contain only 0 and 1, or TRUE and FALSE")
+        }
+        structure = structure==1
+      }
+      if(!is.logical(structure) || anyNA(structure)){
+        stop("structure must contain only 0 and 1, or TRUE and FALSE")
+      }
       lociLoc = lapply(1:self$nChr,function(x){
         sort(sample(potSnp[[x]],nSnpPerChr[x]))
       })
@@ -481,14 +635,11 @@ SimParam = R6Class(
     addTraitA = function(nQtlPerChr,mean=0,var=1,corA=NULL,
                          gamma=FALSE,shape=1,force=FALSE,name=NULL,
                          nThreads=NULL){
+      .checkVariances(var=var)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -513,7 +664,7 @@ SimParam = R6Class(
                     addEff=addEff[,i],
                     intercept=0,
                     name=name[i])
-        tmp = calcGenParam(trait, self$founderPop, nThreads)
+        tmp = .calcGenParam(trait, self$founderPop, self, nThreads)
         scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
         trait@addEff = trait@addEff*scale
         trait@intercept = mean[i]-mean(tmp$gv*scale)
@@ -526,14 +677,11 @@ SimParam = R6Class(
                           varDD=0,corA=NULL,corDD=NULL,useVarA=TRUE,
                           gamma=FALSE,shape=1,force=FALSE,name=NULL,
                           nThreads=NULL){
+      .checkVariances(var=var, varDD=varDD)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -565,7 +713,7 @@ SimParam = R6Class(
                     domEff=domEff[,i],
                     intercept=0,
                     name=name[i])
-        tmp = calcGenParam(trait, self$founderPop, nThreads)
+        tmp = .calcGenParam(trait, self$founderPop, self, nThreads)
         if(useVarA){
           scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
         }else{
@@ -587,14 +735,11 @@ SimParam = R6Class(
                              limMeanDD=c(0,1.5),limVarDD=c(0,0.5),
                              silent=FALSE,force=FALSE,name=NULL,
                              nThreads=NULL){
+      .checkVariances(varA=varA, varD=varD)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -606,8 +751,11 @@ SimParam = R6Class(
       qtlLoci = private$.pickLoci(nQtlPerChr)
 
       # Create list of arguments for optimization
-      argsList = argAltAD(LociMap = qtlLoci,
-                          Pop = self$founderPop,
+      # Read the founders' genotypes at the QTL, decoding them first if
+      # founderPop is a population stored by founder haplotype
+      qtlRead = .decodedPop(self$founderPop, list(qtlLoci), self, nThreads)
+      argsList = argAltAD(LociMap = qtlRead$maps[[1]],
+                          Pop = qtlRead$pop,
                           mean = mean,
                           varA = varA,
                           varD = varD,
@@ -649,14 +797,11 @@ SimParam = R6Class(
     addTraitAG = function(nQtlPerChr,mean=0,var=1,varGxE=1e-6,varEnv=0,
                           corA=NULL,corGxE=NULL,gamma=FALSE,shape=1,
                           force=FALSE,name=NULL,nThreads=NULL){
+      .checkVariances(var=var, varGxE=varGxE, varEnv=varEnv)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -690,32 +835,14 @@ SimParam = R6Class(
                     addEff=addEff[,i],
                     intercept=0,
                     name=name[i])
-        tmp = calcGenParam(trait, self$founderPop, nThreads)
+        tmp = .calcGenParam(trait, self$founderPop, self, nThreads)
         scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
         trait@addEff = trait@addEff*scale
         trait@intercept = mean[i]-mean(tmp$gv*scale)
 
         # GxE component
-        traitG = new("TraitA",
-                     qtlLoci,
-                     addEff=gxeEff[,i],
-                     intercept=0)
-        tmpG = calcGenParam(traitG, self$founderPop, nThreads)
-        if(varEnv[i]==0){
-          scaleG = sqrt(varGxE[i])/sqrt(popVar(tmpG$gv)[1])
-          trait = new("TraitAG",
-                      trait,
-                      gxeEff = gxeEff[,i]*scaleG,
-                      gxeInt = 0-mean(tmpG$gv*scaleG),
-                      envVar = 1)
-        }else{
-          scaleG = sqrt(varGxE[i]/varEnv[i])/sqrt(popVar(tmpG$gv)[1])
-          trait = new("TraitAG",
-                      trait,
-                      gxeEff = gxeEff[,i]*scaleG,
-                      gxeInt = 1-mean(tmpG$gv*scaleG),
-                      envVar = varEnv[i])
-        }
+        trait = private$.addGxE(trait, qtlLoci, gxeEff[,i], varGxE[i],
+                                varEnv[i], nThreads)
 
         private$.addTrait(trait,var[i],var[i])
       }
@@ -726,14 +853,11 @@ SimParam = R6Class(
                            varGxE=1e-6,meanDD=0,varDD=0,corA=NULL,
                            corDD=NULL,corGxE=NULL,useVarA=TRUE,gamma=FALSE,
                            shape=1,force=FALSE,name=NULL,nThreads=NULL){
+      .checkVariances(var=var, varEnv=varEnv, varGxE=varGxE, varDD=varDD)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -774,7 +898,7 @@ SimParam = R6Class(
                     domEff=domEff[,i],
                     intercept=0,
                     name=name[i])
-        tmp = calcGenParam(trait, self$founderPop, nThreads)
+        tmp = .calcGenParam(trait, self$founderPop, self, nThreads)
         if(useVarA){
           scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
         }else{
@@ -785,26 +909,8 @@ SimParam = R6Class(
         trait@intercept = mean[i]-mean(tmp$gv*scale)
 
         # GxE component
-        traitG = new("TraitA",
-                     qtlLoci,
-                     addEff=gxeEff[,i],
-                     intercept=0)
-        tmpG = calcGenParam(traitG, self$founderPop, nThreads)
-        if(varEnv[i]==0){
-          scaleG = sqrt(varGxE[i])/sqrt(popVar(tmpG$gv)[1])
-          trait = new("TraitADG",
-                      trait,
-                      gxeEff = gxeEff[,i]*scaleG,
-                      gxeInt = 0-mean(tmpG$gv*scaleG),
-                      envVar = 1)
-        }else{
-          scaleG = sqrt(varGxE[i]/varEnv[i])/sqrt(popVar(tmpG$gv)[1])
-          trait = new("TraitADG",
-                      trait,
-                      gxeEff = gxeEff[,i]*scaleG,
-                      gxeInt = 1-mean(tmpG$gv*scaleG),
-                      envVar = varEnv[i])
-        }
+        trait = private$.addGxE(trait, qtlLoci, gxeEff[,i], varGxE[i],
+                                varEnv[i], nThreads)
 
         if(useVarA){
           private$.addTrait(trait,var[i],popVar(tmp$gv*scale)[1])
@@ -818,14 +924,11 @@ SimParam = R6Class(
     addTraitAE = function(nQtlPerChr,mean=0,var=1,relAA=0,corA=NULL,
                           corAA=NULL,useVarA=TRUE,gamma=FALSE,shape=1,force=FALSE,
                           name=NULL,nThreads=NULL){
+      .checkVariances(var=var, relAA=relAA)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -863,7 +966,7 @@ SimParam = R6Class(
                     epiEff=cbind(E,epiEff[,i]),
                     intercept=0,
                     name=name[i])
-        tmp = calcGenParam(trait, self$founderPop, nThreads)
+        tmp = .calcGenParam(trait, self$founderPop, self, nThreads)
         if(useVarA){
           scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
         }else{
@@ -885,14 +988,11 @@ SimParam = R6Class(
                            varDD=0,relAA=0,corA=NULL,corDD=NULL,corAA=NULL,
                            useVarA=TRUE,gamma=FALSE,shape=1,force=FALSE,
                            name=NULL,nThreads=NULL){
+      .checkVariances(var=var, varDD=varDD, relAA=relAA)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -937,7 +1037,7 @@ SimParam = R6Class(
                     epiEff=cbind(E,epiEff[,i]),
                     intercept=0,
                     name=name[i])
-        tmp = calcGenParam(trait, self$founderPop, nThreads)
+        tmp = .calcGenParam(trait, self$founderPop, self, nThreads)
         if(useVarA){
           scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
         }else{
@@ -959,14 +1059,11 @@ SimParam = R6Class(
     addTraitAEG = function(nQtlPerChr,mean=0,var=1,relAA=0,varGxE=1e-6,varEnv=0,
                            corA=NULL,corAA=NULL,corGxE=NULL,useVarA=TRUE,gamma=FALSE,
                            shape=1,force=FALSE,name=NULL,nThreads=NULL){
+      .checkVariances(var=var, relAA=relAA, varGxE=varGxE, varEnv=varEnv)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -1013,7 +1110,7 @@ SimParam = R6Class(
                     epiEff=cbind(E,epiEff[,i]),
                     intercept=0,
                     name=name[i])
-        tmp = calcGenParam(trait, self$founderPop, nThreads)
+        tmp = .calcGenParam(trait, self$founderPop, self, nThreads)
         if(useVarA){
           scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
         }else{
@@ -1024,26 +1121,8 @@ SimParam = R6Class(
         trait@intercept = mean[i]-mean(tmp$gv*scale)
 
         # GxE component
-        traitG = new("TraitA",
-                     qtlLoci,
-                     addEff=gxeEff[,i],
-                     intercept=0)
-        tmpG = calcGenParam(traitG, self$founderPop, nThreads)
-        if(varEnv[i]==0){
-          scaleG = sqrt(varGxE[i])/sqrt(popVar(tmpG$gv)[1])
-          trait = new("TraitAEG",
-                      trait,
-                      gxeEff = gxeEff[,i]*scaleG,
-                      gxeInt = 0-mean(tmpG$gv*scaleG),
-                      envVar = 1)
-        }else{
-          scaleG = sqrt(varGxE[i]/varEnv[i])/sqrt(popVar(tmpG$gv)[1])
-          trait = new("TraitAEG",
-                      trait,
-                      gxeEff = gxeEff[,i]*scaleG,
-                      gxeInt = 1-mean(tmpG$gv*scaleG),
-                      envVar = varEnv[i])
-        }
+        trait = private$.addGxE(trait, qtlLoci, gxeEff[,i], varGxE[i],
+                                varEnv[i], nThreads)
 
         if(useVarA){
           private$.addTrait(trait,var[i],popVar(tmp$gv*scale)[1])
@@ -1059,14 +1138,11 @@ SimParam = R6Class(
                             corDD=NULL,corAA=NULL,corGxE=NULL,useVarA=TRUE,
                             gamma=FALSE,shape=1,force=FALSE,name=NULL,
                             nThreads=NULL){
+      .checkVariances(var=var, varEnv=varEnv, varGxE=varGxE, varDD=varDD, relAA=relAA)
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       if(length(nQtlPerChr)==1){
         nQtlPerChr = rep(nQtlPerChr,self$nChr)
       }
@@ -1120,7 +1196,7 @@ SimParam = R6Class(
                     epiEff=cbind(E,epiEff[,i]),
                     intercept=0,
                     name=name[i])
-        tmp = calcGenParam(trait, self$founderPop, nThreads)
+        tmp = .calcGenParam(trait, self$founderPop, self, nThreads)
         if(useVarA){
           scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
         }else{
@@ -1132,26 +1208,8 @@ SimParam = R6Class(
         trait@intercept = mean[i]-mean(tmp$gv*scale)
 
         # GxE component
-        traitG = new("TraitA",
-                     qtlLoci,
-                     addEff=gxeEff[,i],
-                     intercept=0)
-        tmpG = calcGenParam(traitG, self$founderPop, nThreads)
-        if(varEnv[i]==0){
-          scaleG = sqrt(varGxE[i])/sqrt(popVar(tmpG$gv)[1])
-          trait = new("TraitADEG",
-                      trait,
-                      gxeEff = gxeEff[,i]*scaleG,
-                      gxeInt = 0-mean(tmpG$gv*scaleG),
-                      envVar = 1)
-        }else{
-          scaleG = sqrt(varGxE[i]/varEnv[i])/sqrt(popVar(tmpG$gv)[1])
-          trait = new("TraitADEG",
-                      trait,
-                      gxeEff = gxeEff[,i]*scaleG,
-                      gxeInt = 1-mean(tmpG$gv*scaleG),
-                      envVar = varEnv[i])
-        }
+        trait = private$.addGxE(trait, qtlLoci, gxeEff[,i], varGxE[i],
+                                varEnv[i], nThreads)
 
         if(useVarA){
           private$.addTrait(trait,var[i],popVar(tmp$gv*scale)[1])
@@ -1166,14 +1224,10 @@ SimParam = R6Class(
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       stopifnot("lociMap must be a LociMap, such as a TraitA object"=
                   is(lociMap,"LociMap"))
-      tmp = calcGenParam(lociMap, self$founderPop, nThreads)
+      tmp = .calcGenParam(lociMap, self$founderPop, self, nThreads)
       varA = popVar(tmp$bv)[1]
       varG = popVar(tmp$gv)[1]
       private$.addTrait(lociMap,varA,varG,varE)
@@ -1193,11 +1247,7 @@ SimParam = R6Class(
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
 
       # Duplicated names would be silently dropped by the match against
       # the genetic map below, leaving their effects unused. Factors are
@@ -1405,11 +1455,7 @@ SimParam = R6Class(
       if(!force){
         private$.isRunning()
       }
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
-      }
+      nThreads = .getNThreads(nThreads, self)
       traitPos = convertTraitsToIndex(traitPos, self)
       stopifnot("lociMap must be a LociMap, such as a TraitA object"=
                   is(lociMap,"LociMap"),
@@ -1417,7 +1463,7 @@ SimParam = R6Class(
                   length(traitPos)==1L,
                 "traitPos must be between 1 and nTraits"=
                   traitPos<=self$nTraits && traitPos>0)
-      tmp = calcGenParam(lociMap, self$founderPop, nThreads)
+      tmp = .calcGenParam(lociMap, self$founderPop, self, nThreads)
       private$.traits[[traitPos]] = lociMap
       private$.varA[traitPos] = popVar(tmp$bv)[1]
       private$.varG[traitPos] = popVar(tmp$gv)[1]
@@ -1470,6 +1516,7 @@ SimParam = R6Class(
                     all(private$.varG>0),
                   "h2 needs every trait to have additive variance in the founders; use H2 or varE instead"=
                     all(private$.varA>0))
+        .checkHeritability(h2, "h2")
         varE = numeric(self$nTraits)
         for(i in seq_len(length(h2))){
           tmp = private$.varA[i]/h2[i]-private$.varG[i]
@@ -1481,7 +1528,10 @@ SimParam = R6Class(
         private$.varE = varE
       }else if(!is.null(H2)){
         stopifnot("H2 must have one value per trait"=
-                    length(H2)==self$nTraits)
+                    length(H2)==self$nTraits,
+                  "H2 needs every trait to have genetic variance in the founders"=
+                    all(private$.varG>0))
+        .checkHeritability(H2, "H2")
         varE = numeric(self$nTraits)
         for(i in seq_len(length(H2))){
           tmp = private$.varG[i]/H2[i]-private$.varG[i]
@@ -1495,6 +1545,13 @@ SimParam = R6Class(
         }else{
           stopifnot("varE must have one value per trait"=
                       length(varE)==self$nTraits)
+        }
+        # A missing value leaves a trait without phenotypes, as setVarE()
+        # does for every trait, but a negative one has no meaning
+        if(!(is.numeric(varE) || all(is.na(varE))) ||
+           any(diag(as.matrix(varE), names=FALSE)<0, na.rm=TRUE) ||
+           (!is.matrix(varE) && any(varE<0, na.rm=TRUE))){
+          stop("varE must not be negative")
         }
         private$.varE = varE
       }else{
@@ -1536,13 +1593,27 @@ SimParam = R6Class(
       invisible(self)
     },
 
-    rescaleTraits = function(mean=0,var=1,varEnv=0,
-                             varGxE=1e-6,useVarA=TRUE,nThreads=NULL){
-      if(is.null(nThreads)){
-        nThreads = self$nThreads
-      }else{
-        nThreads = as.integer(nThreads)
+    rescaleTraits = function(mean=0,var=1,varEnv=NULL,
+                             varGxE=NULL,useVarA=TRUE,nThreads=NULL){
+      nThreads = .getNThreads(nThreads, self)
+      # Leaving out both GxE arguments leaves the GxE effects as they are,
+      # so a call made only to change the mean or variance does not change
+      # the GxE of any trait. Given only one, the other takes the value it
+      # has when a trait is added.
+      keepGxE = is.null(varEnv) && is.null(varGxE)
+      if(is.null(varEnv)){
+        varEnv = rep(0, self$nTraits)
       }
+      if(is.null(varGxE)){
+        varGxE = rep(1e-6, self$nTraits)
+      }
+      # A single value serves every trait, so the defaults work with more
+      # than one trait
+      if(length(mean)==1L) mean = rep(mean, self$nTraits)
+      if(length(var)==1L) var = rep(var, self$nTraits)
+      if(length(varEnv)==1L) varEnv = rep(varEnv, self$nTraits)
+      if(length(varGxE)==1L) varGxE = rep(varGxE, self$nTraits)
+      .checkVariances(var=var, varEnv=varEnv, varGxE=varGxE)
       stopifnot("mean must have one value per trait"=
                   length(mean)==self$nTraits,
                 "var must have one value per trait"=
@@ -1554,8 +1625,8 @@ SimParam = R6Class(
       for(i in seq_len(self$nTraits)){
         trait = private$.traits[[i]]
         trait@intercept = 0
-        tmp = calcGenParam(trait,
-                           self$founderPop,
+        tmp = .calcGenParam(trait,
+                           self$founderPop, self,
                            nThreads)
         if(useVarA){
           scale = sqrt(var[i])/sqrt(popVar(tmp$bv)[1])
@@ -1577,15 +1648,15 @@ SimParam = R6Class(
         }
         trait@intercept = mean[i]-mean(tmp$gv*scale)
 
-        if(.hasSlot(trait,"gxeEff")){
+        if(.hasSlot(trait,"gxeEff") && !keepGxE){
           traitG = new("TraitA",
                        nLoci = trait@nLoci,
                        lociPerChr = trait@lociPerChr,
                        lociLoc = trait@lociLoc,
                        addEff = trait@gxeEff,
                        intercept = 0)
-          tmpG = calcGenParam(traitG,
-                              self$founderPop,
+          tmpG = .calcGenParam(traitG,
+                              self$founderPop, self,
                               nThreads)
 
           if(varEnv[i]==0){
@@ -1779,9 +1850,9 @@ SimParam = R6Class(
             tmpLastHaplo = tmpLastHaplo + ploidy
           }
         }
-        private$.hasHap = c(private$.hasHap, rep(FALSE, nNewInd))
-        private$.isFounder = c(private$.isFounder, rep(TRUE, nNewInd))
-        private$.recHist = c(private$.recHist, newRecHist)
+        private$.isFounder = .appendBlock(private$.isFounder,
+                                          rep(TRUE, nNewInd))
+        private$.recHist = .appendBlock(private$.recHist, newRecHist)
         private$.lastHaplo = tmpLastHaplo
       }else{
         # Histories are stored packed, one integer vector per individual,
@@ -1793,11 +1864,11 @@ SimParam = R6Class(
         if(is.list(hist[[1]])){
           hist = packHist(hist)
         }
-        private$.hasHap = c(private$.hasHap, rep(FALSE, nNewInd))
-        private$.isFounder = c(private$.isFounder, rep(FALSE, nNewInd))
-        private$.recHist = c(private$.recHist, unname(hist))
+        private$.isFounder = .appendBlock(private$.isFounder,
+                                          rep(FALSE, nNewInd))
+        private$.recHist = .appendBlock(private$.recHist, unname(hist))
       }
-      private$.pedigree = rbind(private$.pedigree, tmp)
+      private$.pedigree = .appendBlock(private$.pedigree, tmp)
       private$.lastId = lastId
 
       invisible(self)
@@ -1813,27 +1884,37 @@ SimParam = R6Class(
         length(private$.hap) = private$.lastId
       }
 
+      # Individuals recorded since the last call have no IBD haplotypes yet.
+      # Those recorded are the ones .isFounder covers, which can be fewer
+      # than lastId, and the rest are left missing so that asking for them
+      # is an error.
+      nNew = .countRecords(private$.isFounder) - length(private$.hasHap)
+      if(nNew>0L){
+        private$.hasHap = c(private$.hasHap, logical(nNew))
+      }
+
       if(!all(private$.hasHap[iid])){
         # Find the individuals lacking IBD haplotypes that are needed:
         # those requested and, recursively, their parents. The ancestors of
         # an individual that already has them are not needed.
+        ped = private$.joined(".pedigree")
         need = logical(private$.lastId)
         cur = unique(iid)
         while(length(cur)>0L){
           cur = cur[cur>0L]
           cur = cur[!need[cur] & !(private$.hasHap[cur] %in% TRUE)]
           need[cur] = TRUE
-          cur = unique(c(private$.pedigree[cur,1:2]))
+          cur = unique(c(ped[cur,1:2]))
         }
         uid = which(need)
 
         # Parents always have smaller iids than their progeny, so a single
         # pass in iid order computes every parent before it is used
         private$.hap[uid] = computeIbd(uid=uid,
-                                       mother=private$.pedigree[uid,1],
-                                       father=private$.pedigree[uid,2],
-                                       isFounder=private$.isFounder[uid],
-                                       recHist=private$.recHist[uid],
+                                       mother=ped[uid,1],
+                                       father=ped[uid,2],
+                                       isFounder=private$.joined(".isFounder")[uid],
+                                       recHist=private$.joined(".recHist")[uid],
                                        hap=private$.hap,
                                        nChr=length(private$.femaleMap))
         private$.hasHap[uid] = TRUE
@@ -1866,7 +1947,7 @@ SimParam = R6Class(
                 length(isDH)==nNewInd)
       tmp = cbind(mother,father,isDH)
       rownames(tmp) = id
-      private$.pedigree = rbind(private$.pedigree,tmp)
+      private$.pedigree = .appendBlock(private$.pedigree, tmp)
       private$.lastId = lastId
       invisible(self)
     },
@@ -1896,6 +1977,169 @@ SimParam = R6Class(
     # it was fitted to still exist.
     pedResets = function(){
       private$.pedResets
+    },
+
+    # For internal use only. Stores the genotypes of new founders, given
+    # as a population's geno list, and returns the keys that refer to them;
+    # called by .newPop when genoStorage is "founder". Each chromosome copy
+    # of each founder becomes a founder haplotype of its own, and each
+    # founder's genome is those haplotypes from the first site on. The
+    # genotypes are kept as they are, so storing them copies nothing.
+    addFounderGenomes = function(geno){
+      stopifnot(.isFounderStorage(self))
+      nChr = length(geno)
+      stopifnot(nChr==length(private$.femaleMap))
+      ploidy = dim(geno[[1L]])[2L]
+      nInd = dim(geno[[1L]])[3L]
+      if(nInd==0L){
+        return(.genomeKeys(integer(), integer()))
+      }
+      nHap = nInd*ploidy
+      firstHap = length(private$.hapChunk) + 1L
+      chunk = length(private$.hapChunks) + 1L
+      private$.hapChunks[[chunk]] = geno
+      private$.hapChunk = c(private$.hapChunk, rep(chunk, nHap))
+      private$.hapCol = c(private$.hapCol, seq_len(nHap))
+      private$.hapOrigin = c(private$.hapOrigin, integer(nHap))
+
+      # A tag shared by this batch of keys; see newGenomeTag
+      tag = rep(newGenomeTag(), nInd)
+      key = .countRecords(private$.genomes) + seq_len(nInd)
+      private$.genomes = .appendBlock(private$.genomes,
+                                      founderGenomes(firstHap, nInd, ploidy,
+                                                     nChr))
+      private$.genomeTag = .appendBlock(private$.genomeTag, tag)
+      return(.genomeKeys(key, tag))
+    },
+
+    # For internal use only. Returns the packed genome records of the
+    # given keys, after checking that this SimParam made them. A key from
+    # another SimParam, or from a copy of this one that has since handed
+    # out keys of its own, carries a tag that does not match, and a key
+    # removed by pruneGenomes has no record. Either is an error, because
+    # reading on would give another individual's genotypes.
+    genomes = function(key, tag){
+      stopifnot(.isFounderStorage(self),
+                length(key)==length(tag))
+      nKey = .countRecords(private$.genomes)
+      if(anyNA(key) || any(key<1L | key>nKey) ||
+         any(.getRecords(private$.genomeTag, key)!=tag)){
+        stop("these genotypes were not made by this SimParam, ",
+             "or by a copy of it that has since diverged; a population ",
+             "stored by founder haplotype can only be used with the ",
+             "SimParam that created it", call.=FALSE)
+      }
+      output = .getRecords(private$.genomes, key)
+      if(any(vapply(output, is.null, logical(1)))){
+        stop("these genotypes were removed by pruneGenomes, which keeps ",
+             "only the populations it is given", call.=FALSE)
+      }
+      return(output)
+    },
+
+    # For internal use only. Stores the genomes of new individuals, given
+    # as packed records of founder haplotype segments such as
+    # composeGenomes returns, and returns the keys that refer to them;
+    # called by the crossing functions when genoStorage is "founder".
+    addGenomes = function(records){
+      stopifnot(.isFounderStorage(self))
+      nInd = length(records)
+      if(nInd==0L){
+        return(.genomeKeys(integer(), integer()))
+      }
+      tag = rep(newGenomeTag(), nInd)
+      key = .countRecords(private$.genomes) + seq_len(nInd)
+      private$.genomes = .appendBlock(private$.genomes, unname(records))
+      private$.genomeTag = .appendBlock(private$.genomeTag, tag)
+      return(.genomeKeys(key, tag))
+    },
+
+    # For internal use only. Stores the results of editing genotypes in
+    # place, as editGenome, mutate and setMarkerHaplo do, and returns keys
+    # for the edited genomes; called by .storeEditedGeno. before and after
+    # hold the genotypes of the genomes named by key and tag, fully
+    # decoded, before and after the edit. touched says which chromosome
+    # copies the edit may have changed, see .editableGeno, and only those
+    # are compared, because comparing every copy of every genome takes far
+    # longer than a typical edit does. Each chromosome copy that the
+    # edit changed becomes a founder haplotype of its own, recording the
+    # genome it was made from, and each genome with such a copy becomes a
+    # new genome with a new key. The old genome is left as it was, so a
+    # population still holding its key reads what it read before. Genomes
+    # the edit did not change keep their keys.
+    addEditedGenomes = function(key, tag, before, after, touched){
+      stopifnot(.isFounderStorage(self))
+      records = self$genomes(key, tag)
+      nChr = length(after)
+      ploidy = dim(after[[1L]])[2L]
+      nInd = dim(after[[1L]])[3L]
+      editInd = editBlock = editHap = integer()
+      for(chr in seq_len(nChr)){
+        # The changed copies, ordered by individual and then by copy. A
+        # touched copy need not have changed, since an edit can set an
+        # allele to what it already was.
+        idx = which(touched[,chr])
+        if(length(idx)==0L){
+          next
+        }
+        y = before[[chr]]
+        x = after[[chr]]
+        dim(x) = dim(y) = c(dim(x)[1L], ploidy*nInd)
+        idx = idx[colSums(y[, idx, drop=FALSE]!=x[, idx, drop=FALSE])>0]
+        nNew = length(idx)
+        if(nNew==0L){
+          next
+        }
+        copy = (idx-1L)%%ploidy + 1L
+        ind = (idx-1L)%/%ploidy + 1L
+        # A chunk of its own, holding alleles only on this chromosome. Its
+        # arrays for the other chromosomes have no columns, since none of
+        # its haplotypes is used on them.
+        chunk = lapply(seq_len(nChr), function(k){
+          if(k==chr){
+            x[, idx, drop=FALSE]
+          }else{
+            matrix(raw(0L), nrow=dim(after[[k]])[1L], ncol=0L)
+          }
+        })
+        firstHap = length(private$.hapChunk) + 1L
+        chunkId = length(private$.hapChunks) + 1L
+        private$.hapChunks[[chunkId]] = chunk
+        private$.hapChunk = c(private$.hapChunk, rep(chunkId, nNew))
+        private$.hapCol = c(private$.hapCol, seq_len(nNew))
+        private$.hapOrigin = c(private$.hapOrigin, key[ind])
+        editInd = c(editInd, ind)
+        editBlock = c(editBlock, (chr-1L)*ploidy + copy)
+        editHap = c(editHap, firstHap - 1L + seq_len(nNew))
+      }
+      if(length(editInd)==0L){
+        return(.genomeKeys(key, tag))
+      }
+      edited = sort(unique(editInd))
+      newRecords = replaceGenomeCopies(records, editInd, editBlock, editHap)
+      newKeys = self$addGenomes(newRecords[edited])
+      key[edited] = newKeys$key
+      tag[edited] = newKeys$tag
+      return(.genomeKeys(key, tag))
+    },
+
+    # For internal use only. Returns the genotypes that genome keys refer
+    # to, in the layout of a population's geno slot: a list of one raw
+    # array per chromosome of bytes by ploidy by individuals. bytes, if
+    # given, is a list holding the sorted bytes of each chromosome's packed
+    # genotypes to decode, and only those are decoded; see .decodedPop.
+    decodeGeno = function(geno, ploidy, nThreads=NULL, bytes=list()){
+      if(is.null(nThreads)){
+        nThreads = self$nThreads
+      }
+      records = self$genomes(geno$key, geno$tag)
+      output = decodeGenomes(records, as.integer(ploidy),
+                             private$.hapChunks, private$.hapChunk,
+                             private$.hapCol,
+                             lengths(private$.femaleMap),
+                             lapply(bytes, as.integer),
+                             as.integer(nThreads))
+      return(output)
     }
 
   ),
@@ -1931,14 +2175,79 @@ SimParam = R6Class(
     .pedResets="integer",
     .activeQtl = "LociMap",
     .qtlIndex = "list",
+    # The genome store, used when genoStorage is "founder". Founder
+    # haplotypes are numbered from one in the order they are stored.
+    # .hapChunks holds their alleles, in chunks that are each a list of
+    # one raw array per chromosome, and haplotype h is column .hapCol[h]
+    # of chunk .hapChunk[h]. A founder's haplotypes are stored on every
+    # chromosome, while one made by an edit is stored only on the
+    # chromosome it was edited on, its chunk having no columns on the
+    # others. .hapOrigin[h] is the key of the genome whose chromosome copy
+    # was edited to make h, or zero for a founder's own. A genome key indexes
+    # .genomes, which holds each individual's packed record (see
+    # src/ibd.h) of founder haplotype segments, and .genomeTag, which
+    # holds the tag of the batch that made it (see newGenomeTag). Both are
+    # kept in blocks, as are .pedigree, .recHist and .isFounder; see
+    # .appendBlock.
+    .genoStorage = "character",
+    .onShortfall = "character",
+    .onMissing = "character",
+    .hapChunks = "list",
+    .hapChunk = "integer",
+    .hapCol = "integer",
+    .hapOrigin = "integer",
+    .genomes = "list",
+    .genomeTag = "integer",
+
+    # Joins the blocks of one of the fields kept in blocks, named by field,
+    # and returns all of its records. They are left joined, so that reading
+    # them again costs nothing.
+    .joined = function(field){
+      private[[field]] = .joinBlocks(private[[field]])
+      return(private[[field]][[1L]])
+    },
 
     # Determines whether not a simulation has started using lastId as an indicator
     .isRunning = function(){
       if(private$.lastId==0L){
         invisible(self)
       }else{
-        stop("lastId doesn't equal 0, you must run resetPed to proceed")
+        # Every caller skips this check when given force=TRUE, so the
+        # message can offer it. The error is reported as coming from the
+        # method that called this one.
+        stop(simpleError(paste0(
+          "individuals have already been created (lastId is ",
+          private$.lastId, "), and this setting is meant to be changed ",
+          "before then. Use resetPed() to start again, or force=TRUE to ",
+          "change it anyway if you know the change is safe"),
+          sys.call(-1L)))
       }
+    },
+
+    # Adds the GxE effects gxeEff to trait, scaled to give GxE variance
+    # varGxE in an environment of variance varEnv, or in a unit environment
+    # when varEnv is zero. The result is the trait's class with GxE, such as
+    # TraitADG for a TraitAD.
+    .addGxE = function(trait, qtlLoci, gxeEff, varGxE, varEnv, nThreads){
+      traitG = new("TraitA",
+                   qtlLoci,
+                   addEff=gxeEff,
+                   intercept=0)
+      tmpG = .calcGenParam(traitG, self$founderPop, self, nThreads)
+      if(varEnv==0){
+        scaleG = sqrt(varGxE)/sqrt(popVar(tmpG$gv)[1])
+        gxeInt = 0-mean(tmpG$gv*scaleG)
+        envVar = 1
+      }else{
+        scaleG = sqrt(varGxE/varEnv)/sqrt(popVar(tmpG$gv)[1])
+        gxeInt = 1-mean(tmpG$gv*scaleG)
+        envVar = varEnv
+      }
+      new(paste0(as.character(class(trait)), "G"),
+          trait,
+          gxeEff = gxeEff*scaleG,
+          gxeInt = gxeInt,
+          envVar = envVar)
     },
 
     # Adds a trait to simulation and ensures all fields are propagated
@@ -2009,6 +2318,9 @@ SimParam = R6Class(
         if(is.null(refPop)){
           refPop = self$founderPop
         }
+        # Every site is read, so a population stored by founder
+        # haplotype is decoded in full
+        refPop = .decodedPop(refPop, list(), self)$pop
         for(chr in seq_len(self$nChr)){
           q = calcChrFreq(refPop@geno[[chr]])
           q = 0.5-abs(q-0.5) #Convert to minor allele frequency
@@ -2143,6 +2455,65 @@ SimParam = R6Class(
                call.=FALSE)
         }
         private$.nThreads = valueInt
+      }
+    },
+
+    #' @field onShortfall what the selection functions do by default when
+    #' fewer suitable candidates are available than requested: "warning"
+    #' (the default) warns and returns all of them, "error" stops, and
+    #' "none" returns them silently. It applies to every function with an
+    #' \code{onShortfall} argument: \code{\link{selectInd}},
+    #' \code{\link{selectFam}}, \code{\link{selectWithinFam}},
+    #' \code{\link{selectOP}}, \code{\link{selectCross}} and
+    #' \code{\link{selectOC}}. A value given to a function's own
+    #' \code{onShortfall} argument takes precedence.
+    onShortfall=function(value){
+      if(missing(value)){
+        # A SimParam saved before the setting existed has no value for it
+        if(is.null(private$.onShortfall)) "warning" else private$.onShortfall
+      }else{
+        if(!is.character(value) || length(value)!=1L || is.na(value) ||
+           !(value%in%c("warning","error","none"))){
+          stop("`$onShortfall` must be \"warning\", \"error\" or \"none\"",
+               call.=FALSE)
+        }
+        private$.onShortfall = value
+      }
+    },
+
+    #' @field onMissing what to do by default with individuals that have no
+    #' value for the trait: "error" (the default) stops, because a missing
+    #' value usually means that phenotypes were never set; "warning" leaves
+    #' those individuals out with a warning; and "none" leaves them out
+    #' silently. Set it to "warning" or "none" for a simulation with a
+    #' sex-limited trait or with cohorts that are not phenotyped. It applies
+    #' to every function with an \code{onMissing} argument:
+    #' \code{\link{selectInd}}, \code{\link{selectFam}},
+    #' \code{\link{selectWithinFam}}, \code{\link{selectOP}},
+    #' \code{\link{selectCross}}, \code{\link{RRBLUP}},
+    #' \code{\link{RRBLUP_D}}, \code{\link{RRBLUP_GCA}},
+    #' \code{\link{RRBLUP_SCA}}, \code{\link{pedBLUP}} and
+    #' \code{\link{writePlink}}, which writes a missing phenotype as -9
+    #' rather than leaving the individual out. The genomic selection models
+    #' fitted to several traits keep an individual with at least one of them
+    #' recorded. A value given to a function's
+    #' own \code{onMissing} argument takes precedence. The functions without
+    #' that argument still stop on any missing value: \code{\link{selectOC}},
+    #' and so \code{\link{selectCross}} with \code{restrInbr=TRUE},
+    #' \code{\link{selectPop}}, \code{\link{selectMultiPop}},
+    #' \code{\link{usefulness}} and the deprecated models such as
+    #' \code{\link{RRBLUP2}}.
+    onMissing=function(value){
+      if(missing(value)){
+        # A SimParam saved before the setting existed has no value for it
+        if(is.null(private$.onMissing)) "error" else private$.onMissing
+      }else{
+        if(!is.character(value) || length(value)!=1L || is.na(value) ||
+           !(value%in%c("error","warning","none"))){
+          stop("`$onMissing` must be \"error\", \"warning\" or \"none\"",
+               call.=FALSE)
+        }
+        private$.onMissing = value
       }
     },
 
@@ -2387,9 +2758,21 @@ SimParam = R6Class(
     #' @field pedigree pedigree matrix for all individuals
     pedigree=function(value){
       if(missing(value)){
-        private$.pedigree
+        private$.joined(".pedigree")
       }else{
         stop("`$pedigree` is read only",call.=FALSE)
+      }
+    },
+
+    #' @field genoStorage how populations store their genotypes, either
+    #' "dense" or "founder"; set by \code{SimParam$new}
+    genoStorage=function(value){
+      if(missing(value)){
+        # A SimParam saved before the setting existed has no value for
+        # it, and its populations hold their own genotypes
+        if(is.null(private$.genoStorage)) "dense" else private$.genoStorage
+      }else{
+        stop("`$genoStorage` is read only",call.=FALSE)
       }
     },
 
@@ -2407,9 +2790,9 @@ SimParam = R6Class(
       if(missing(value)){
         # Histories are stored packed and are expanded here into the
         # nested lists, named by ID, that this field has always returned
-        output = unpackHist(private$.recHist)
+        output = unpackHist(private$.joined(".recHist"))
         if(length(output)>0L){
-          names(output) = rownames(private$.pedigree)[seq_along(output)]
+          names(output) = rownames(private$.joined(".pedigree"))[seq_along(output)]
         }
         output
       }else{
@@ -2492,6 +2875,30 @@ SimParam = R6Class(
 )
 
 #### External helpers ----
+
+# Stops if any of the variances given, named by their arguments, is missing,
+# infinite or negative. A negative variance otherwise becomes NaN effects
+# from sqrt(), with only a warning, and the trait is added anyway.
+.checkVariances = function(...){
+  args = list(...)
+  for(nm in names(args)){
+    x = args[[nm]]
+    if(!is.numeric(x) || any(!is.finite(x)) || any(x<0)){
+      stop(nm, " must be zero or more")
+    }
+  }
+  invisible(NULL)
+}
+
+# Stops unless every value of x, a heritability named name, is greater than
+# zero and at most one. Zero needs an infinite error variance, and a value
+# above one a negative one.
+.checkHeritability = function(x, name){
+  if(!is.numeric(x) || any(!is.finite(x)) || any(x<=0) || any(x>1)){
+    stop(name, " must be greater than zero and at most one")
+  }
+  invisible(NULL)
+}
 
 #' @title Check a correlation matrix
 #'
@@ -2634,7 +3041,7 @@ gammaLatentCorr = function(R, gamma, shape, nCoef=51L){
     take = gamma & shape==s
     coef[,take] = gammaHermCoef(s, nCoef)
   }
-  # Normalising by the variance the truncated series captures, rather than
+  # Normalizing by the variance the truncated series captures, rather than
   # the exact variance, makes two traits with the same shape reach exactly
   # one at rho=1. A requested correlation of one then stays attainable.
   coef = sweep(coef, 2, sqrt(colSums(coef^2)), "/")
@@ -2685,7 +3092,7 @@ gammaLatentCorr = function(R, gamma, shape, nCoef=51L){
 #'
 #' @keywords internal
 sampAddEff = function(qtlLoci,nTraits,corr,gamma,shape){
-  # The gamma transform is nonlinear, which pulls correlations towards zero.
+  # The gamma transform is nonlinear, which pulls correlations toward zero.
   # Sampling the normal deviates at an adjusted correlation undoes this, so
   # the transformed effects have the requested correlation.
   if(any(gamma)){
@@ -2765,12 +3172,6 @@ sampEpiEff = function(qtlLoci,nTraits,corr,gamma,shape,relVar){
   }
   epiEff = sweep(epiEff,2,sqrt(relVar),"*")
   return(epiEff)
-}
-
-# Test if object is of SimParam class
-isSimParam = function(x) {
-  ret = is(x, class2 = "SimParam")
-  return(ret)
 }
 
 #' @title Find LociMap superset

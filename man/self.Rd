@@ -10,19 +10,23 @@ self(
   parents = NULL,
   keepParents = TRUE,
   simParam = NULL,
-  nThreads = NULL
+  nThreads = NULL,
+  nGen = 1
 )
 }
 \arguments{
 \item{pop}{an object of \code{\link{Pop-class}}}
 
-\item{nProgeny}{number of selfed progeny per individual. May be a single value 
-for all or a vector providing values for each individual.}
+\item{nProgeny}{number of selfed progeny per individual. May be a single value
+for all or a vector providing values for each individual. It applies only to
+the first generation of selfing when nGen is more than 1.}
 
 \item{parents}{an optional vector of indices for allowable parents}
 
 \item{keepParents}{should previous parents be used for mother and
-father.}
+father. If \code{TRUE}, the progeny's mother and father are those of
+the individual selfed, so functions that read them, such as
+\code{\link{parentAverage}}, refer to its parents rather than to it.}
 
 \item{simParam}{an object of class \code{\link{SimParam}}. If
 \code{NULL}, the function uses the object named \code{SP} from the
@@ -30,13 +34,30 @@ global environment.}
 
 \item{nThreads}{number of threads to use if OpenMP is available.
 If \code{NULL}, the number is obtained from \code{simParam$nThreads}.}
+
+\item{nGen}{number of generations of selfing. See details.}
 }
 \value{
 Returns an object of \code{\link{Pop-class}}
 }
 \description{
 Creates selfed progeny from each individual in a
-population. Only works when sexes is "no".
+population. Sexes are ignored, so any individual can be selfed, and when
+the simulation uses sexes the progeny are given sexes as usual.
+}
+\details{
+When nGen is more than 1, the first generation makes nProgeny progeny from
+each individual and every later generation makes one offspring from each
+of those, which is single seed descent. Selfing an F1 with nProgeny=100
+and nGen=4 thus gives a family of 100 F5 individuals.
+
+Only the last generation is returned. This is faster than calling the
+function once per generation, because the populations in between are not
+created. Their individuals are still given IDs and, if tracking is turned
+on, added to the pedigree and recombination history. They are not given
+genetic values or phenotypes, and the \code{finalizePop} function of
+\code{\link{SimParam}} is not applied to them. The results from a seed
+therefore differ from those of calling the function once per generation.
 }
 \examples{
 #Create founder haplotypes
@@ -51,6 +72,9 @@ pop = newPop(founderPop, simParam=SP)
 
 #Self pollinate each individual
 pop2 = self(pop, simParam=SP)
+
+#Four generations of single seed descent, with 5 lines per individual
+pop3 = self(pop, nProgeny=5, nGen=4, simParam=SP)
 
 }
 \seealso{

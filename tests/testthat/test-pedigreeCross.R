@@ -89,8 +89,9 @@ test_that("a fully specified pedigree builds the population it describes", {
   expect_true(isPop(out))
   expect_equal(nInd(out), 10L)
   expect_equal(out@id, p$id)
-  expect_equal(out@mother, p$mother)
-  expect_equal(out@father, p$father)
+  # An unknown parent is given as "0"
+  expect_equal(out@mother, ifelse(is.na(p$mother), "0", p$mother))
+  expect_equal(out@father, ifelse(is.na(p$father), "0", p$father))
   expect_true(isTRUE(validObject(out, test=TRUE)))
 
   geno = pullSegSiteGeno(out, simParam=d$SP)
@@ -253,8 +254,8 @@ test_that("EXTEND a parent used once is dropped and its child is a founder", {
 
   expect_equal(nInd(out), 1L)
   expect_equal(out@id, "3")
-  expect_equal(out@mother, NA_character_)
-  expect_equal(out@father, NA_character_)
+  expect_equal(out@mother, "0")
+  expect_equal(out@father, "0")
 
   # The genome came whole from founderPop rather than being made
   geno = pullSegSiteGeno(out, simParam=d$SP)
@@ -295,8 +296,8 @@ test_that("EXTEND a half sib group keeps the parent they share", {
                       simParam=d$SP)
 
   expect_equal(out@id, c("mum","a","b"))
-  expect_equal(out@mother, c(NA,"mum","mum"))
-  expect_equal(out@father, c(NA_character_, NA_character_, NA_character_))
+  expect_equal(out@mother, c("0","mum","mum"))
+  expect_equal(out@father, c("0","0","0"))
 })
 
 test_that("EXTEND a name used as both parents of one individual is added", {
@@ -328,18 +329,20 @@ test_that("EXTEND zero is a name unless unknownParent says otherwise", {
   d = pedSP(nInd=4, seed=12031)
   pop = newPop(d$map, simParam=d$SP)
 
-  # Used twice, so "0" names an individual and is added
-  out = pedigreeCross(pop, id=c("3","4"), mother=c("0","0"),
-                      father=c(NA,NA), simParam=d$SP)
+  # Used twice, so "0" names an individual and is added, with a warning
+  expect_warning(out <- pedigreeCross(pop, id=c("3","4"), mother=c("0","0"),
+                                      father=c(NA,NA), simParam=d$SP),
+                 "unknownParent")
   expect_true("0" %in% out@id)
   expect_equal(out@mother[out@id=="3"], "0")
 
   # Saying that "0" means unknown makes both rows founders instead
-  out = pedigreeCross(pop, id=c("3","4"), mother=c("0","0"),
-                      father=c(NA,NA), unknownParent="0", simParam=d$SP)
+  expect_warning(out <- pedigreeCross(pop, id=c("3","4"), mother=c("0","0"),
+                                      father=c(NA,NA), unknownParent="0",
+                                      simParam=d$SP), NA)
   expect_equal(out@id, c("3","4"))
-  expect_true(all(is.na(out@mother)))
-  expect_true(all(is.na(out@father)))
+  expect_equal(out@mother, c("0","0"))
+  expect_equal(out@father, c("0","0"))
 })
 
 test_that("EXTEND several unknown codes can be given at once", {
@@ -351,11 +354,24 @@ test_that("EXTEND several unknown codes can be given at once", {
                       unknownParent=c("0",""), simParam=d$SP)
 
   expect_equal(out@id, c("a","b"))
-  expect_equal(out@mother, c(NA,"a"))
-  expect_equal(out@father, c(NA,"a"))
+  expect_equal(out@mother, c("0","a"))
+  expect_equal(out@father, c("0","a"))
 })
 
-test_that("EXTEND added founders count towards the founder budget", {
+test_that("EXTEND an unknown parent is coded as newPop codes it", {
+  d = pedSP(nInd=4, seed=12037)
+  pop = newPop(d$map, simParam=d$SP)
+
+  # A matched individual keeps its id, and its unknown parents are written
+  # the same way as in the population it was matched in
+  out = pedigreeCross(pop, id=c("1","x"), mother=c(NA,"1"),
+                      father=c(NA,"1"), matchID=TRUE, simParam=d$SP)
+  expect_equal(out@mother, c(pop@mother[1], "1"))
+  expect_equal(out@father, c(pop@father[1], "1"))
+  expect_false(anyNA(getPed(out)[c("id","mother","father")]))
+})
+
+test_that("EXTEND added founders count toward the founder budget", {
   # "1" and "2" are each used twice, so both are added, and the two added
   # rows need two founder genomes where only one is on offer
   d = pedSP(nInd=1, seed=12041)
@@ -799,11 +815,28 @@ test_that("CHECKPED extension keeps the supplied per individual vectors", {
 
 test_that("CHECKPED only NA is an unknown parent by default", {
   # "0" names an individual unless it is given as unknownParent
-  r = checkPed(id=c("A","B"), mother=c("0","0"), father=c(NA,NA))
+  expect_warning(r <- checkPed(id=c("A","B"), mother=c("0","0"),
+                               father=c(NA,NA)), "unknownParent")
 
   expect_equal(r$id, c("0","A","B"))
   expect_equal(r$mother, c(NA_character_, "0", "0"))
   expect_equal(r$nAdded, 1L)
+})
+
+test_that("CHECKPED warns only when \"0\" is added without matchID", {
+  # Used once, "0" is dropped as unknown like any other single name
+  expect_warning(checkPed(id=c("A","B"), mother=c("0",NA),
+                          father=c(NA,NA)), NA)
+  # A "0" that has a row of its own is a real individual
+  expect_warning(checkPed(id=c("0","A","B"), mother=c(NA,"0","0"),
+                          father=c(NA,NA,NA)), NA)
+  # With matchID "0" is added, but it is only simulated if it is matched
+  expect_warning(r <- checkPed(id=c("A","B"), mother=c("0","0"),
+                               father=c("0","0"), matchID=TRUE), NA)
+  expect_true("0" %in% r$id)
+  # Other added names do not warn
+  expect_warning(checkPed(id=c("A","B"), mother=c("X","X"),
+                          father=c(NA,NA)), NA)
 })
 
 test_that("CHECKPED unknownParent recodes the parent vectors", {
@@ -932,7 +965,7 @@ test_that("RESOLVE every half founder gets a genome of its own", {
   expect_equal(anyDuplicated(taken), 0L)
 })
 
-test_that("RESOLVE half founders count towards the founder budget", {
+test_that("RESOLVE half founders count toward the founder budget", {
   expect_error(resolve(id=c("1","2","A","B"),
                        mother=c(NA,NA,NA,NA),
                        father=c(NA,NA,"1","1"),
@@ -1091,6 +1124,30 @@ test_that("BATCH a generation selfed different amounts keeps its order", {
   expect_mendelian(geno["a",], geno["p1",], geno["p2",], label="a")
   expect_descendant(geno["b",], geno["p1",], geno["p2",], label="b")
   expect_descendant(geno["c",], geno["p1",], geno["p2",], label="c")
+})
+
+test_that("BATCH nSelf self-fertilizes each individual that many times", {
+  d = pedSP(nInd=6, seed=14012)
+  d$SP$setTrackPed(TRUE)
+  pop = newPop(d$map, simParam=d$SP)
+
+  id = c("p1","p2","a","b","c")
+  nSelf = c(0L,0L,3L,0L,1L)
+  out = pedigreeCross(pop, id, mother=c(NA,NA,"p1","p1","p1"),
+                      father=c(NA,NA,"p2","p2","p2"),
+                      nSelf=nSelf, simParam=d$SP)
+
+  # Counts the selfings between each individual and the cross it came from
+  ped = d$SP$pedigree
+  for(i in 1:5){
+    iid = out@iid[i]
+    n = 0L
+    while(ped[iid,1]>0L && ped[iid,1]==ped[iid,2]){
+      iid = ped[iid,1]
+      n = n + 1L
+    }
+    expect_equal(n, nSelf[i], info=id[i])
+  }
 })
 
 test_that("BATCH a generation with only some doubled haploids keeps its order", {

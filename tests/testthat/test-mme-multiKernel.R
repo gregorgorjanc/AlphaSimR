@@ -332,10 +332,8 @@ test_that("INPUT mismatched dimensions are rejected", {
   d = simTwoKernels(seed=9111)
   Z = diag(d$n)
   expect_error(solveRRBLUPMK(d$y, d$X, list(d$M1[-1, ])), "one row per record")
-  # solveRRBLUPMK fits several columns as a multiple trait model, but
-  # solveMKM fits one trait only
-  expect_error(solveMKM(cbind(d$y, d$y), d$X, list(Z), list(diag(d$n))),
-               "exactly one column")
+  expect_error(solveMKM(d$y[, 0, drop=FALSE], d$X, list(Z),
+                        list(diag(d$n))), "exactly one column")
   expect_error(solveRRBLUPMK(d$y, d$X[-1, , drop=FALSE], list(d$M1)),
                "same number of rows")
   expect_error(solveRRBLUPMK(d$y, d$X, list()), "at least one matrix")
@@ -523,6 +521,28 @@ test_that("INPUT an indefinite K is rejected even when V stays positive definite
   }
 })
 
+test_that("INPUT a failed evaluation at the start names the step that failed", {
+  # Records this large overflow the residual sum of squares, so the starting
+  # residual variance falls back to one, half of which goes to Ve, and y'*P*y
+  # is infinite. Nothing the iterations can do recovers from that, and the
+  # error says which step failed, on which side, and how small Ve is.
+  d = simTwoKernels(seed=9141)
+  y = d$y*1e200
+  for(side in 1:2){
+    expect_error(fitSide(y, d$X, list(d$M1, d$M2), list(), TRUE, side),
+                 paste0("solveRRBLUPMK: the REML likelihood cannot be ",
+                        "evaluated at the starting values, because the ",
+                        "log-likelihood is not finite on the ",
+                        c("record", "coefficient")[side], " side; the ",
+                        "smallest eigenvalue of Ve is 0.5"), fixed=TRUE)
+  }
+  # Variance components held fixed fail the same way
+  expect_error(solveRRBLUPMK(y, d$X, list(d$M1, d$M2), Vu=c(1, 1), Ve=2),
+               paste("at the supplied variance components, because the",
+                     "log-likelihood is not finite on the (record|coefficient)",
+                     "side; the smallest eigenvalue of Ve is 2$"))
+})
+
 test_that("SIDES agree on a K with a negative eigenvalue at rounding level", {
   # The eigenvalue -1e-9 is accepted as rounding. Left in K on the record
   # side it made the term's mean diagonal on the records negative, so the
@@ -632,6 +652,24 @@ test_that("CONFOUNDED a term absorbed by the fixed effects does not stall the fi
   }
 })
 
+test_that("BOUNDARY a fit with no term to estimate warns and gives least squares", {
+  # One kernel of zeros and one inside the span of X leave nothing to
+  # estimate, so the fit is the fixed effects alone: Ve is the residual mean
+  # square of least squares. This is how a fit failed silently when the
+  # records times the markers passed 2^31-1 (issue 356).
+  d = simTwoKernels(seed=9116)
+  X = cbind(1, d$M1[, 1])
+  e = residuals(lm(c(d$y) ~ X - 1))
+  ve = sum(e^2)/(d$n - 2)
+  Mlist = list(matrix(0, d$n, 5), d$M1[, 1, drop=FALSE])
+  for(side in 1:2){
+    ans = expect_warning(fitSide(d$y, X, Mlist, list(), TRUE, side),
+                         "no random term can be estimated")
+    expect_equal(c(ans$Vu), c(0, 0))
+    expect_equal(c(ans$Ve), ve, tolerance=1e-6)
+  }
+})
+
 # ---------------------------------------------------------------------------
 # 6. The genomic selection models that call solveRRBLUPMK
 # ---------------------------------------------------------------------------
@@ -652,7 +690,7 @@ mkPop = function(seed){
 
 test_that("RRBLUP_D matches solveRRBLUPMK fitted to the same matrices", {
   d = mkPop(9201)
-  ans = RRBLUP_D(d$pop, simParam=d$SP)
+  ans = RRBLUP_D(d$pop, simParam=d$SP, solver="direct")
 
   geno = pullSnpGeno(d$pop, simParam=d$SP)
   Ma = geno - 1
@@ -678,7 +716,7 @@ test_that("RRBLUP_D matches solveRRBLUPMK fitted to the same matrices", {
 
 test_that("RRBLUP_GCA matches solveRRBLUPMK fitted to the same matrices", {
   d = mkPop(9202)
-  ans = RRBLUP_GCA(d$pop, simParam=d$SP)
+  ans = RRBLUP_GCA(d$pop, simParam=d$SP, solver="direct")
 
   h1 = pullSnpHaplo(d$pop, haplo=1, simParam=d$SP)
   h2 = pullSnpHaplo(d$pop, haplo=2, simParam=d$SP)
@@ -698,7 +736,7 @@ test_that("RRBLUP_GCA matches solveRRBLUPMK fitted to the same matrices", {
 
 test_that("RRBLUP_SCA matches solveRRBLUPMK fitted to the same matrices", {
   d = mkPop(9203)
-  ans = RRBLUP_SCA(d$pop, simParam=d$SP)
+  ans = RRBLUP_SCA(d$pop, simParam=d$SP, solver="direct")
 
   h1 = pullSnpHaplo(d$pop, haplo=1, simParam=d$SP)
   h2 = pullSnpHaplo(d$pop, haplo=2, simParam=d$SP)
@@ -858,11 +896,14 @@ test_that("MULTITRAIT SHAPES one column keeps the single trait results", {
   expect_equal(dim(many$u[[2]]), c(15L, 3L))
 })
 
-test_that("MULTITRAIT INPUT missing values are rejected and inputs left alone", {
+test_that("MULTITRAIT INPUT infinite values are rejected and inputs left alone", {
   d = simTwoKernelsMV()
   Y = d$Y
-  Y[2, 3] = NA
-  expect_error(solveRRBLUPMK(Y, d$X, list(d$M1)), "missing or infinite")
+  Y[2, 3] = Inf
+  expect_error(solveRRBLUPMK(Y, d$X, list(d$M1)), "infinite")
+  X = d$X
+  X[2, 2] = NA
+  expect_error(solveRRBLUPMK(d$Y, X, list(d$M1)), "missing or infinite")
   Y0 = d$Y + 0
   M0 = d$M1 + 0L
   solveRRBLUPMK(d$Y, d$X, list(d$M1, d$M2), maxIter=200L)
@@ -879,6 +920,21 @@ test_that("MULTITRAIT BOUNDARY a kernel within the span of X is held at zero", {
     ans = fitSide(d$Y, d$X, list(d$M1, inX), list(), TRUE, side)
     expect_equal(ans$Vu[[2]], matrix(0, 3, 3))
     expect_true(all(is.finite(ans$Vu[[1]])))
+  }
+})
+
+test_that("MULTITRAIT BOUNDARY a fit with no term to estimate warns and gives least squares", {
+  d = simTwoKernelsMV()
+  n = nrow(d$Y)
+  E = residuals(lm(d$Y ~ d$X - 1))
+  Ve = crossprod(E)/(n - qr(d$X)$rank)
+  Mlist = list(matrix(0, n, 5), matrix(d$X[, 2], ncol=1))
+  for(side in 1:2){
+    ans = expect_warning(fitSide(d$Y, d$X, Mlist, list(), TRUE, side),
+                         "no random term can be estimated")
+    expect_equal(ans$Vu[[1]], matrix(0, 3, 3))
+    expect_equal(ans$Vu[[2]], matrix(0, 3, 3))
+    expect_equal(unname(ans$Ve), unname(Ve), tolerance=1e-6)
   }
 })
 
@@ -935,7 +991,7 @@ mkPopMV = function(seed){
 
 test_that("MULTITRAIT RRBLUP_D matches solveRRBLUPMK fitted to the same matrices", {
   d = mkPopMV(9401)
-  ans = RRBLUP_D(d$pop, traits=1:2, simParam=d$SP)
+  ans = RRBLUP_D(d$pop, traits=1:2, simParam=d$SP, solver="direct")
   geno = pullSnpGeno(d$pop, simParam=d$SP)
   Md = geno*(2 - geno)
   ref = solveRRBLUPMK(pheno(d$pop), cbind(1, rowSums(Md)),
@@ -958,7 +1014,7 @@ test_that("MULTITRAIT RRBLUP_D matches solveRRBLUPMK fitted to the same matrices
 
 test_that("MULTITRAIT RRBLUP_GCA matches solveRRBLUPMK fitted to the same matrices", {
   d = mkPopMV(9402)
-  ans = RRBLUP_GCA(d$pop, traits=1:2, simParam=d$SP)
+  ans = RRBLUP_GCA(d$pop, traits=1:2, simParam=d$SP, solver="direct")
   h1 = pullSnpHaplo(d$pop, haplo=1, simParam=d$SP)
   h2 = pullSnpHaplo(d$pop, haplo=2, simParam=d$SP)
   ref = solveRRBLUPMK(pheno(d$pop), matrix(1, nInd(d$pop), 1),
@@ -976,7 +1032,7 @@ test_that("MULTITRAIT RRBLUP_GCA matches solveRRBLUPMK fitted to the same matric
 
 test_that("MULTITRAIT RRBLUP_SCA matches solveRRBLUPMK fitted to the same matrices", {
   d = mkPopMV(9403)
-  ans = RRBLUP_SCA(d$pop, traits=1:2, simParam=d$SP)
+  ans = RRBLUP_SCA(d$pop, traits=1:2, simParam=d$SP, solver="direct")
   h1 = pullSnpHaplo(d$pop, haplo=1, simParam=d$SP)
   h2 = pullSnpHaplo(d$pop, haplo=2, simParam=d$SP)
   geno = h1 + h2
@@ -997,9 +1053,69 @@ test_that("MULTITRAIT the hybrid models are not affected by the number of thread
   skip_if(getNumThreads() < 2L)
   d = mkPopMV(9404)
   for(fit in list(RRBLUP_D, RRBLUP_GCA, RRBLUP_SCA)){
-    one = fit(d$pop, traits=1:2, nThreads=1L, simParam=d$SP)
-    two = fit(d$pop, traits=1:2, nThreads=2L, simParam=d$SP)
+    one = fit(d$pop, traits=1:2, solver="direct", nThreads=1L, simParam=d$SP)
+    two = fit(d$pop, traits=1:2, solver="direct", nThreads=2L, simParam=d$SP)
     expect_identical(one@Vu, two@Vu)
     expect_identical(one@gv[[2]]@addEff, two@gv[[2]]@addEff)
   }
+})
+
+# The deprecated EM solvers, and what replaces them
+
+test_that("FIXED solveRRBLUPMK given Vu and Ve replaces the EM solvers", {
+  # Once with more records than effects and once with fewer, which the
+  # solvers fit in different ways
+  for(m in c(8, 60)){
+    set.seed(9131)
+    n = 50
+    X = cbind(1, rnorm(n))
+    M = lapply(1:3, function(i) matrix(rnorm(n*m), n))
+    y = M[[1]] %*% rnorm(m, sd=0.3) + rnorm(n)
+    Vu = c(0.1, 0.02, 0.3)
+    old = suppressWarnings(list(
+      solveRRBLUP_EM(y, X, M[[1]], Vu[1], 0.7, 1e-6, 10L, FALSE),
+      solveRRBLUP_EM2(y, X, M[[1]], M[[2]], Vu[1], Vu[2], 0.7, 1e-6, 10L,
+                      FALSE),
+      solveRRBLUP_EM3(y, X, M[[1]], M[[2]], M[[3]], Vu[1], Vu[2], Vu[3], 0.7,
+                      1e-6, 10L, FALSE)), classes="deprecatedWarning")
+    for(k in 1:3){
+      ans = solveRRBLUPMK(y, X, M[1:k], Vu=Vu[1:k], Ve=0.7)
+      expect_equal(c(ans$Vu), Vu[1:k])
+      expect_equal(c(ans$Ve), 0.7)
+      expect_equal(c(ans$beta), c(old[[k]]$beta), tolerance=1e-8)
+      expect_equal(unlist(ans$u), c(old[[k]]$u), tolerance=1e-8)
+    }
+    # At the estimates, it is the fit that estimated them
+    est = solveRRBLUPMK(y, X, M[1:2], maxIter=500L)
+    ans = solveRRBLUPMK(y, X, M[1:2], Vu=c(est$Vu), Ve=c(est$Ve))
+    expect_equal(ans$u, est$u, tolerance=1e-8)
+    expect_equal(ans$LL, est$LL, tolerance=1e-8)
+  }
+})
+
+test_that("FIXED malformed Vu and Ve are refused", {
+  d = simTwoKernels(seed=9132)
+  M = list(d$M1, d$M2)
+  expect_error(solveRRBLUPMK(d$y, d$X, M, Vu=c(1, 1)), "both Vu and Ve")
+  expect_error(solveRRBLUPMK(d$y, d$X, M, Ve=1), "both Vu and Ve")
+  expect_error(solveRRBLUPMK(d$y, d$X, M, Vu=1, Ve=1), "one value for each")
+  expect_error(solveRRBLUPMK(d$y, d$X, M, Vu=c(1, 1), Ve=c(1, 1)),
+               "one value for each")
+  expect_error(solveRRBLUPMK(d$y, d$X, M, Vu=c(1, -1), Ve=1), "negative")
+  expect_error(solveRRBLUPMK(d$y, d$X, M, Vu=c(1, NA), Ve=1), "negative")
+  expect_error(solveRRBLUPMK(d$y, d$X, M, Vu=c(1, 1), Ve=0), "positive")
+  expect_error(solveRRBLUPMK(cbind(d$y, d$y), d$X, M, Vu=c(1, 1), Ve=1),
+               "one trait")
+})
+
+test_that("DEPRECATED the EM solvers name what replaces them", {
+  d = simTwoKernels(seed=9133)
+  M = matrix(rnorm(d$n*5), d$n)
+  expect_warning(solveRRBLUP_EM(d$y, d$X, M, 1, 1, 1e-4, 5L, FALSE),
+                 "use solveRRBLUP[.]", class="deprecatedWarning")
+  expect_warning(solveRRBLUP_EM2(d$y, d$X, M, M^2, 1, 1, 1, 1e-4, 5L, FALSE),
+                 "use solveRRBLUPMK[.]", class="deprecatedWarning")
+  expect_warning(solveRRBLUP_EM3(d$y, d$X, M, M^2, M^3, 1, 1, 1, 1, 1e-4, 5L,
+                                 FALSE),
+                 "Vu=c[(]Vu1, Vu2, Vu3[)]", class="deprecatedWarning")
 })

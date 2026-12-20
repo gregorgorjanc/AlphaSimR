@@ -25,6 +25,91 @@ getSimParam = function(simParam=NULL){
   return(simParam)
 }
 
+# Returns the number of threads a function should use: the one supplied, as
+# an integer, or the SimParam's default when none is
+.getNThreads = function(nThreads, simParam){
+  if(is.null(nThreads)){
+    return(simParam$nThreads)
+  }
+  return(as.integer(nThreads))
+}
+
+# Stops with a clear error when a function that works on the individuals of
+# a single population is given a MultiPop or a HybridPop. Without it, the
+# function fails on the first slot the class lacks, with a message about the
+# slot rather than about the input. A MultiPop holds populations rather than
+# individuals, and a HybridPop holds only genetic values and phenotypes, with
+# no genotypes, pedigree records or EBVs. The error is reported as coming
+# from the function that called this one. It uses inherits rather than is,
+# which takes several times as long, because it runs on every cross.
+.checkPopClass = function(pop, multiPop=FALSE, hybridPop=FALSE,
+                          call=sys.call(-1L)){
+  if(!multiPop && inherits(pop, "MultiPop")){
+    stop(simpleError(paste("a MultiPop is not accepted here; apply the",
+                           "function to each population it holds"),
+                     call))
+  }
+  if(!hybridPop && inherits(pop, "HybridPop")){
+    stop(simpleError(paste("a HybridPop is not accepted here, because it",
+                           "holds only genetic values and phenotypes"),
+                     call))
+  }
+  invisible(NULL)
+}
+
+# Stops with a clear error when a population has no individuals, for the
+# functions that have no sensible result for one, such as a variance. The
+# error is reported as coming from the function that called this one.
+.checkNotEmpty = function(pop, call=sys.call(-1L)){
+  if(pop@nInd==0L){
+    stop(simpleError("pop has no individuals", call))
+  }
+  invisible(NULL)
+}
+
+# Positions of the individuals with the given IDs, in the order the IDs are
+# given. IDs need not be unique, so an ID shared by several individuals
+# gives all of them, in population order. A membership mask with %in% is not
+# used, because it returns the population's own order, collapses an ID asked
+# for twice, and ignores an ID that is not there.
+.matchId = function(i, id){
+  take = match(i, id)
+  if(anyNA(take)){
+    stop("Trying to select invalid individuals")
+  }
+  if(anyDuplicated(id)==0L){
+    return(take)
+  }
+  # Every position of each requested ID, grouped by ID
+  hit = which(id%in%i)
+  byId = split(hit, factor(id[hit], levels=unique(i)))
+  return(unlist(byId[match(i, names(byId))], use.names=FALSE))
+}
+
+# Converts a cross plan given as a matrix of ids to one of row numbers in
+# the female and male parents, the form the crossing functions use
+.matchCrossPlan = function(crossPlan, femaleId, maleId){
+  if(is.character(crossPlan)){
+    crossPlan = cbind(match(crossPlan[,1],femaleId),
+                      match(crossPlan[,2],maleId))
+    if(any(is.na(crossPlan))){
+      stop("Failed to match supplied IDs")
+    }
+  }
+  return(crossPlan)
+}
+
+# Checks the level argument of the functions that flatten or merge a
+# MultiPop
+.checkLevel = function(level){
+  if (!is.numeric(level) || length(level) != 1L || is.na(level) ||
+      !is.finite(level) || level != trunc(level) ||
+      abs(level) > .Machine$integer.max) {
+    stop("`level` must be a single non-NA integer value.")
+  }
+  invisible(NULL)
+}
+
 #' @rdname isFemale
 #' @title Test if individuals of a population are female or male
 #'
@@ -39,7 +124,7 @@ getSimParam = function(simParam=NULL){
 #' SP <- SimParam$new(founderGenomes)
 #' \dontshow{SP$nThreads = 1L}
 #' SP$setSexes(sexes = "yes_sys")
-#' pop <- newPop(founderGenomes)
+#' pop <- newPop(founderGenomes, simParam = SP)
 #'
 #' isFemale(pop)
 #' isMale(pop)
@@ -73,39 +158,72 @@ isMale <- function(x) {
 #' @title Get pedigree
 #'
 #' @description
-#' Returns the population's pedigree as stored in the
-#' id, mother and father slots. NULL is returned if the
+#' Returns the population's pedigree, giving each individual both by the
+#' name in its id slot and by its internal ID. NULL is returned if the
 #' input population lacks the required information.
 #' With \code{nGen} greater than 1, ancestors are added
 #' from the pedigree recorded in \code{\link{SimParam}}.
 #'
 #' @param pop a population
-#' @param nGen number of generations of pedigree to return. The
-#' default of 1 returns the parents recorded in the population's
-#' slots. A larger value, or \code{Inf} for all ancestors, follows
-#' the pedigree recorded in \code{simParam}, which requires pedigree
-#' tracking to be turned on with \code{SimParam$setTrackPed(TRUE)}
-#' before the individuals were created.
+#' @param nGen number of generations of pedigree to return, counting
+#' \code{pop} itself as the first. The default of 1 returns the
+#' individuals in \code{pop} only, and 2 adds their parents. A larger
+#' value, or \code{Inf} for all ancestors, follows the pedigree
+#' recorded in \code{simParam}, which requires pedigree tracking to be
+#' turned on with \code{SimParam$setTrackPed(TRUE)} before the
+#' individuals were created.
 #' @param simParam an object of \code{\link{SimParam}}. If
 #' \code{NULL}, the function uses the object named \code{SP} from the
-#' global environment. Only used when \code{nGen} is greater than 1.
+#' global environment. With \code{nGen} equal to 1 it is only used for
+#' the parents' internal IDs, and if none is found those are \code{NA}.
 #'
 #' @details
-#' The two sources can differ. The slots of a population made by
+#' The names in the first three columns come from the id, mother and
+#' father slots of \code{pop}, and the internal IDs in the last three
+#' come from the pedigree recorded in \code{simParam}. The two are kept
+#' apart because they can differ.
+#'
+#' A name is the one an individual has in \code{pop}, which need not be
+#' the name it was created with: \code{\link{pedigreeCross}} gives the
+#' individuals it returns the names in the pedigree supplied to it,
+#' including founders sampled from another population. Only the
+#' individuals in \code{pop} have names that are known, so with
+#' \code{nGen} greater than 1 the ancestors outside \code{pop} have
+#' \code{NA} in the name columns and are identified by internal ID
+#' alone. An internal ID is unique within a simulation and never
+#' changes.
+#'
+#' The parents can also differ. The slots of a population made by
 #' \code{\link{self}} or \code{\link{makeDH}} with
 #' \code{keepParents=TRUE} name the parents of the individuals that
 #' were selfed, while the pedigree in \code{simParam} always records
-#' the immediate parents. With \code{nGen} greater than 1, every
+#' the immediate parents. The mother and father columns keep the
+#' names in the slots, so on such a row they name different
+#' individuals from motherIid and fatherIid. With \code{nGen} greater
+#' than 1 the pedigree is walked through the internal IDs, so every
 #' meiosis, including each generation of selfing and each doubled
-#' haploid, therefore counts as one generation.
+#' haploid, counts as one generation.
 #'
-#' The returned pedigree then contains the individuals in
-#' \code{pop} and their ancestors up to \code{nGen} generations
-#' back, each once, ordered so that parents come before their
-#' progeny. Ancestors whose own parents are not included have their
-#' parents given as "0", as do founders.
+#' With \code{nGen} equal to 1, the returned pedigree has one row per
+#' individual in \code{pop}, in the same order. The internal ID columns
+#' are \code{NA} where they are not known: all three for a population
+#' that has no internal IDs, such as a \code{\link{HybridPop-class}},
+#' and the parents' for a simulation that is not tracking the
+#' pedigree.
 #'
-#' @return a data.frame with columns id, mother and father, or NULL
+#' With \code{nGen} greater than 1, the returned pedigree contains the
+#' individuals in \code{pop} and their ancestors up to \code{nGen - 1}
+#' generations back, each once, ordered so that parents come before
+#' their progeny. The internal ID columns then form a complete
+#' pedigree: ancestors whose own parents are not included have their
+#' parents given as 0, as do founders. If \code{pop} holds the same
+#' individual more than once under different names, the first is used
+#' with a warning.
+#'
+#' @return a data.frame with columns id, mother, father, iid,
+#' motherIid and fatherIid, or NULL. The first three are names, with
+#' an unknown parent as "0", and the last three are internal IDs, with
+#' an unknown parent as 0.
 #'
 #' @examples
 #' # Create a founder population
@@ -118,7 +236,8 @@ isMale <- function(x) {
 #' # Create a population
 #' pop = newPop(founderPop, simParam=SP)
 #'
-#' # Get the pedigree
+#' # Get the pedigree. The parents' internal IDs are NA because the
+#' # pedigree is not being tracked.
 #' getPed(pop)
 #'
 #' # Returns NULL when a population lacks a pedigree
@@ -145,25 +264,48 @@ getPed = function(pop, nGen=1, simParam=NULL){
        .hasSlot(pop, "father"))){
     return(NULL)
   }
+  hasIid = .hasSlot(pop, "iid")
+
   if(nGen==1){
+    # The names have always been available without a SimParam, so the
+    # internal IDs are added where they can be found rather than required
+    iid = if(hasIid) pop@iid else rep(NA_integer_, length(pop@id))
+    parentIid = matrix(NA_integer_, nrow=length(iid), ncol=2L)
+    if(hasIid){
+      if(is.null(simParam)){
+        simParam = get0("SP", envir=.GlobalEnv, inherits=FALSE)
+        if(!inherits(simParam, "SimParam")){
+          simParam = NULL
+        }
+      }else{
+        simParam = getSimParam(simParam)
+      }
+      if(!is.null(simParam) && .pedCoversIid(simParam, iid)){
+        ped = simParam$pedigree
+        parentIid[] = as.integer(ped[iid,1:2])
+      }
+    }
     df = data.frame(id = pop@id,
                     mother = pop@mother,
-                    father = pop@father)
+                    father = pop@father,
+                    iid = iid,
+                    motherIid = parentIid[,1],
+                    fatherIid = parentIid[,2])
     return(df)
   }
 
   simParam = getSimParam(simParam)
-  if(!.hasSlot(pop, "iid")){
+  if(!hasIid){
     stop("nGen > 1 needs internal IDs, which this population lacks")
   }
   if(!simParam$isTrackPed){
     stop("nGen > 1 needs pedigree tracking; turn it on with ",
          "SimParam$setTrackPed(TRUE) before creating individuals")
   }
-  ped = simParam$pedigree
-  if(any(pop@iid<1L | pop@iid>nrow(ped))){
+  if(!.pedCoversIid(simParam, pop@iid)){
     stop("pop contains individuals not recorded in simParam's pedigree")
   }
+  ped = simParam$pedigree
 
   # Walk up the recorded pedigree one generation at a time. An individual
   # already reached is not walked again, so each appears once however many
@@ -174,7 +316,11 @@ getPed = function(pop, nGen=1, simParam=NULL){
   gen = 1
   while(gen<nGen && length(cur)>0L){
     cur = unique(c(ped[cur,1:2]))
-    cur = cur[cur>0L & !keep[cur]]
+    # Drop unknown parents (0) first: keep[0] returns nothing, which would
+    # misalign the two conditions when founders and non-founders are
+    # reached in the same generation
+    cur = cur[cur>0L]
+    cur = cur[!keep[cur]]
     keep[cur] = TRUE
     gen = gen + 1
   }
@@ -183,17 +329,50 @@ getPed = function(pop, nGen=1, simParam=NULL){
   # ordering by internal ID puts parents first. A parent left outside the
   # walk is reported as unknown.
   iid = which(keep)
-  ids = rownames(ped)
-  parentId = function(x){
-    out = rep("0", length(x))
-    known = x>0L & keep[pmax(x,1L)]
-    out[known] = ids[x[known]]
+  parentIid = function(x){
+    x = as.integer(x)
+    x[x>0L & !keep[pmax(x,1L)]] = 0L
+    x
+  }
+
+  # Names are taken from pop, because the pedigree's row names are the
+  # names individuals were created with, which pedigreeCross or the user
+  # may since have changed. An ancestor outside pop has no known name.
+  take = match(iid, pop@iid)
+  inPop = which(!is.na(take))
+  if(anyDuplicated(pop@iid)){
+    first = match(pop@iid, pop@iid)
+    if(any(pop@id!=pop@id[first] | pop@mother!=pop@mother[first] |
+           pop@father!=pop@father[first])){
+      warning("pop holds the same individual under different names; ",
+              "the first is used")
+    }
+  }
+  name = function(slotValue){
+    out = rep(NA_character_, length(iid))
+    out[inPop] = slotValue[take[inPop]]
     out
   }
-  df = data.frame(id = ids[iid],
-                  mother = parentId(ped[iid,1]),
-                  father = parentId(ped[iid,2]))
+  df = data.frame(id = name(pop@id),
+                  mother = name(pop@mother),
+                  father = name(pop@father),
+                  iid = iid,
+                  motherIid = parentIid(ped[iid,1]),
+                  fatherIid = parentIid(ped[iid,2]))
   return(df)
+}
+
+# Whether the pedigree recorded in simParam can be read by internal ID for
+# the individuals given. It can only if tracking has been on since the
+# first individual was created: tracking turned on later with force=TRUE,
+# or off for a while, leaves the pedigree shorter than the internal IDs
+# handed out, and its rows then belong to other individuals.
+.pedCoversIid = function(simParam, iid){
+  if(!simParam$isTrackPed){
+    return(FALSE)
+  }
+  nPed = nrow(simParam$pedigree)
+  nPed==simParam$lastId && !anyNA(iid) && all(iid>=1L & iid<=nPed)
 }
 
 
@@ -323,11 +502,7 @@ selIndex = function(Y,b,scale=FALSE){
 editGenome = function (pop, ind, chr, segSites, allele, simParam = NULL,
                        nThreads=NULL) {
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   ind = unique(as.integer(ind))
   stopifnot("ind must index individuals in pop"=all(ind %in% (1:pop@nInd)))
   chr = as.integer(chr)
@@ -342,22 +517,27 @@ editGenome = function (pop, ind, chr, segSites, allele, simParam = NULL,
   }
   stopifnot("allele must have length 1 or the same length as segSites"=
               length(allele) == length(segSites))
+  # Genotypes in the dense layout, decoded first for the individuals to be
+  # edited if pop is stored by founder haplotype
+  edit = .editableGeno(pop, ind, simParam, nThreads)
   for (selChr in unique(chr)) {
     sel = which(chr == selChr)
     for (i in sel) {
       BYTE = (segSites[i] - 1L)%/%8L + 1L
       BIT = (segSites[i] - 1L)%%8L + 1L
-      for (selInd in ind) {
+      for (selInd in edit$pos[ind]) {
         for (j in seq_len(pop@ploidy)) {
-          TMP = pop@geno[[selChr]][BYTE, j, selInd]
+          TMP = edit$geno[[selChr]][BYTE, j, selInd]
           TMP = rawToBits(TMP)
           TMP[BIT] = allele[i]
           TMP = packBits(TMP)
-          pop@geno[[selChr]][BYTE, j, selInd] = TMP
+          edit$geno[[selChr]][BYTE, j, selInd] = TMP
+          edit$touched[(selInd-1L)*pop@ploidy + j, selChr] = TRUE
         }
       }
     }
   }
+  pop = .storeEditedGeno(pop, edit, simParam)
   PHENO = pop@pheno
   EBV = pop@ebv
   pop = resetPop(pop = pop, simParam = simParam, nThreads=nThreads)
@@ -370,8 +550,11 @@ editGenome = function (pop, ind, chr, segSites, allele, simParam = NULL,
 #'
 #' @description
 #' Edits the top QTL (with the largest additive effect) to a homozygous
-#' state for the allele increasing. Only nonfixed QTL are edited. The gv slot is
-#' recalculated to reflect any changes due to editing, but other slots remain the same.
+#' state for the allele that increases the trait, or decreases it when
+#' \code{increase} is \code{FALSE}. QTL already homozygous for that allele
+#' and QTL with no additive effect are not edited, so fewer than \code{nQtl}
+#' QTL may be edited. The gv slot is recalculated to reflect any changes due
+#' to editing, but other slots remain the same.
 #'
 #' @param pop an object of \code{\link{Pop-class}}
 #' @param ind a vector of individuals to edit
@@ -406,11 +589,7 @@ editGenome = function (pop, ind, chr, segSites, allele, simParam = NULL,
 editGenomeTopQtl = function(pop, ind, nQtl, trait = 1, increase = TRUE,
                             simParam = NULL, nThreads=NULL) {
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   trait = convertTraitsToIndex(trait, simParam)
   stopifnot("trait must be a single trait"=length(trait) == 1L,
             "trait must be between 1 and nTraits"=
@@ -447,7 +626,10 @@ editGenomeTopQtl = function(pop, ind, nQtl, trait = 1, increase = TRUE,
 
     while (nQtlInd < nQtl) {
       Qtl = Qtl + 1
-      if(Qtl>ncol(QtlGeno)){
+      # QTL are ranked by the size of their effect, so the first one with
+      # no effect means that none of the rest can change the trait either.
+      # Editing them would spend edits without changing the genetic value.
+      if(Qtl>ncol(QtlGeno) || QtlEff[QtlEffRank[Qtl]] == 0){
         ret[[1]] = ret[[1]][seq_len(nQtlInd)]
         ret[[2]] = ret[[2]][seq_len(nQtlInd)]
         ret[[3]] = ret[[3]][seq_len(nQtlInd)]
@@ -457,27 +639,16 @@ editGenomeTopQtl = function(pop, ind, nQtl, trait = 1, increase = TRUE,
       }
       QtlGenoLoc = QtlGeno[QtlEffRank[Qtl]]
       if (QtlEff[QtlEffRank[Qtl]] > 0) {
-        if (QtlGenoLoc < 2) {
-          nQtlInd = nQtlInd + 1
-          ret[[1]][nQtlInd] = QtlEffRank[Qtl]
-          ret[[2]][nQtlInd] = simParam$traits[[trait]]@lociLoc[QtlEffRank[Qtl]]
-          if (increase) {
-            ret[[4]][nQtlInd] = 1
-          } else {
-            ret[[4]][nQtlInd] = 0
-          }
-        }
+        targetAllele = if (increase) 1 else 0
       } else {
-        if (QtlGenoLoc > 0) {
-          nQtlInd = nQtlInd + 1
-          ret[[1]][nQtlInd] = QtlEffRank[Qtl]
-          ret[[2]][nQtlInd] = simParam$traits[[trait]]@lociLoc[QtlEffRank[Qtl]]
-          if (increase) {
-            ret[[4]][nQtlInd] = 0
-          } else {
-            ret[[4]][nQtlInd] = 1
-          }
-        }
+        targetAllele = if (increase) 0 else 1
+      }
+      if ((targetAllele == 1 && QtlGenoLoc < pop@ploidy) ||
+          (targetAllele == 0 && QtlGenoLoc > 0)) {
+        nQtlInd = nQtlInd + 1
+        ret[[1]][nQtlInd] = QtlEffRank[Qtl]
+        ret[[2]][nQtlInd] = simParam$traits[[trait]]@lociLoc[QtlEffRank[Qtl]]
+        ret[[4]][nQtlInd] = targetAllele
       }
     }
 
@@ -549,12 +720,9 @@ editGenomeTopQtl = function(pop, ind, nQtl, trait = 1, increase = TRUE,
 #' @export
 usefulness = function(pop,trait=1,use="gv",p=0.1,
                       selectTop=TRUE,simParam=NULL,nThreads=NULL,...){
+  .checkPopClass(pop)
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   response = getResponse(pop=pop, trait=trait, use=use,
                          simParam=simParam, nThreads=nThreads, ...)
   response = sort(response, decreasing=selectTop)
@@ -685,12 +853,12 @@ transMat = function(R){
 #'
 #' #Create population
 #' pop = newPop(founderPop, simParam=SP)
-#' hapBefore = pullSegSiteHaplo(pop)
+#' hapBefore = pullSegSiteHaplo(pop, simParam=SP)
 #'
 #' #Introduce mutations
 #' mutate(pop, mutRate = 0.1, returnPos=TRUE, simParam=SP)
 #' pop = mutate(pop, mutRate = 0.1, simParam=SP)
-#' hapAfter = pullSegSiteHaplo(pop)
+#' hapAfter = pullSegSiteHaplo(pop, simParam=SP)
 #' hapAfter - hapBefore
 #'
 #' @rdname mutate
@@ -710,11 +878,7 @@ setMethod("mutate",
           function(pop, mutRate=2.5e-8, returnPos=FALSE, simParam=NULL,
                    nThreads=NULL){
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
 
   # Mutation history variable
   IND=NULL; CHR=NULL; HAP=NULL; SITE=NULL
@@ -729,6 +893,10 @@ setMethod("mutate",
   nMut = rbinom(nHap, s, mutRate)
 
   if(any(nMut>0L)){
+    # Genotypes in the dense layout, decoded first for the individuals to
+    # be mutated if pop is stored by founder haplotype
+    edit = .editableGeno(pop, (which(nMut>0L)-1L)%/%pop@ploidy + 1L,
+                         simParam, nThreads)
     for(take in which(nMut>0L)){
       # Determine haplotype and individual
       ind = (take-1L)%/%pop@ploidy + 1L
@@ -761,11 +929,12 @@ setMethod("mutate",
         # Create mutation
         BYTE = (site-1L)%/%8L + 1L
         BIT = (site-1L)%%8L + 1L
-        TMP = pop@geno[[chr]][BYTE,hap,ind]
+        TMP = edit$geno[[chr]][BYTE,hap,edit$pos[ind]]
         TMP = rawToBits(TMP)
         TMP[BIT] = ifelse(TMP[BIT], as.raw(0L), as.raw(1L))
         TMP = packBits(TMP)
-        pop@geno[[chr]][BYTE,hap,ind] = TMP
+        edit$geno[[chr]][BYTE,hap,edit$pos[ind]] = TMP
+        edit$touched[(edit$pos[ind]-1L)*pop@ploidy + hap, chr] = TRUE
 
         # Record results
         if(returnPos){
@@ -776,6 +945,8 @@ setMethod("mutate",
         }
       }
     }
+
+    pop = .storeEditedGeno(pop, edit, simParam)
 
     # Reset population
     PHENO = pop@pheno
@@ -851,6 +1022,7 @@ setMethod("mutate",
 #'
 #' @export
 attrition = function(pop, p){
+  .checkPopClass(pop)
   take = as.logical(rbinom(pop@nInd, size=1, prob=1-p))
   return(pop[take])
 }
@@ -898,4 +1070,76 @@ rnormWithSeed = function(n, u){
 #' @export
 popVar = function(X){
   return(popVarCpp(as.matrix(X)))
+}
+
+# Takes the individuals i of a population's genotypes, where i is any index
+# that R accepts for a vector, such as negative numbers or logical values
+.subsetGeno = function(geno, i){
+  i = seq_len(dim(geno[[1]])[3])[i]
+  if(anyNA(i)){
+    stop("Trying to select invalid individuals")
+  }
+  # Keeps any attributes of the list
+  geno[] = subsetGeno(geno, i)
+  return(geno)
+}
+
+# Records kept in blocks --------------------------------------------------------
+#
+# A SimParam keeps a record of every individual, such as its row of the
+# pedigree, and adds to it each time a population is made. Adding to one long
+# matrix or list copies all of it, which made every cross slower the longer a
+# simulation had run. The records are instead kept as a list of blocks, in
+# order, each more than twice as long as the next. New records join the
+# blocks at the end that are at most twice as long as they are, so there are
+# never more blocks than about the base two logarithm of the number of
+# records, and the long blocks are seldom copied. There is always at least
+# one block, which can be empty. A block is a matrix, with a row for each
+# record, or a list or vector.
+
+.blockLength = function(block){
+  if(is.matrix(block)) nrow(block) else length(block)
+}
+
+# Adds records to the end
+.appendBlock = function(blocks, x){
+  nBlock = length(blocks)
+  len = .blockLength(x)
+  keep = nBlock
+  while(keep>0L && .blockLength(blocks[[keep]])<=2*len){
+    len = len + .blockLength(blocks[[keep]])
+    keep = keep - 1L
+  }
+  return(c(blocks[seq_len(keep)],
+           .joinBlocks(c(blocks[keep + seq_len(nBlock-keep)], list(x)))))
+}
+
+# Joins all the blocks into one
+.joinBlocks = function(blocks){
+  if(length(blocks)==1L){
+    return(blocks)
+  }
+  return(list(do.call(if(is.matrix(blocks[[1L]])) rbind else c, blocks)))
+}
+
+# Number of records
+.countRecords = function(blocks){
+  sum(vapply(blocks, .blockLength, integer(1)))
+}
+
+# The records at positions i, all of which must exist, of blocks that are
+# lists or vectors. It does not join the blocks, because this is done for
+# every cross when genotypes are stored by founder haplotype.
+.getRecords = function(blocks, i){
+  if(length(blocks)==1L){
+    return(blocks[[1L]][i])
+  }
+  last = cumsum(lengths(blocks))
+  inBlock = findInterval(i, last, left.open=TRUE) + 1L
+  output = vector(typeof(blocks[[1L]]), length(i))
+  for(k in unique(inBlock)){
+    take = which(inBlock==k)
+    output[take] = blocks[[k]][i[take] - (last[k]-length(blocks[[k]]))]
+  }
+  return(output)
 }

@@ -20,6 +20,7 @@
   nThreads,
   onShortfall = "warning",
   call = sys.call(-1),
+  usePed = FALSE,
   ...
 )
 }
@@ -52,7 +53,10 @@
 
 \item{onShortfall}{"warning", "error" or "none"}
 
-\item{call}{the call of selectOCS, for messages}
+\item{call}{the call of selectOC, for messages}
+
+\item{usePed}{use the pedigree relationship matrix instead of
+genotypes}
 
 \item{...}{additional arguments if using a function for trait}
 }
@@ -60,7 +64,7 @@
 indices of the selected individuals
 }
 \description{
-The implementation behind \code{\link{selectOCS}}. See the details
-section of \code{\link{selectOCS}} for the method.
+The implementation behind \code{\link{selectOC}}. See the details
+section of \code{\link{selectOC}} for the method.
 }
 \keyword{internal}

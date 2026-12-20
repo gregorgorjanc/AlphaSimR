@@ -44,91 +44,11 @@
 #' @export
 makeCross = function(pop, crossPlan, nProgeny=1,
                      simParam=NULL, nThreads=NULL){
-  simParam = getSimParam(simParam)
-  
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
-  
-  if(pop@ploidy%%2L != 0L){
-    stop("You can not cross indiviuals with odd ploidy levels")
-  }
-  
-  if(is.character(crossPlan)){ #Match by ID
-    crossPlan = cbind(match(crossPlan[,1], pop@id),
-                      match(crossPlan[,2], pop@id))
-    if(any(is.na(crossPlan))){
-      stop("Failed to match supplied IDs")
-    }
-  }
-  
-  if((max(crossPlan)>nInd(pop)) |
-     (min(crossPlan)<1L)){
-    stop("Invalid crossPlan")
-  }
-  
-  # Handle nProgeny
-  if(length(nProgeny)==1){
-    # Any value other than 1 has to go through rep, including 0, which
-    # must yield an empty cross plan rather than one progeny per cross.
-    if(nProgeny!=1){
-      crossPlan = cbind(rep(crossPlan[,1], each=nProgeny),
-                        rep(crossPlan[,2], each=nProgeny))
-    }
-  }else{
-    if(nrow(crossPlan)!=length(nProgeny)){
-      stop("Length of nProgeny must equal 1 or nrow(crossPlan)")
-    }
-    
-    crossPlan = cbind(rep(crossPlan[,1], times=nProgeny),
-                      rep(crossPlan[,2], times=nProgeny))
-  }
-  
-  tmp = cross(pop@geno,
-              crossPlan[,1],
-              pop@geno,
-              crossPlan[,2],
-              simParam$femaleMap,
-              simParam$maleMap,
-              .simGenLen(simParam, female=TRUE),
-              .simGenLen(simParam, female=FALSE),
-              simParam$isTrackRec,
-              pop@ploidy,
-              pop@ploidy,
-              simParam$v,
-              simParam$p,
-              simParam$femaleCentromere,
-              simParam$maleCentromere,
-              simParam$quadProb,
-              nThreads)
-  
-  dim(tmp$geno) = NULL # Account for matrix bug in RcppArmadillo
-  
-  rPop = new("RawPop",
-             nInd=nrow(crossPlan),
-             nChr=pop@nChr,
-             ploidy=pop@ploidy,
-             nLoci=pop@nLoci,
-             geno=tmp$geno)
-  
-  if(simParam$isTrackRec){
-    hist = tmp$recHist
-  }else{
-    hist = NULL
-  }
-  
-  return(.newPop(rawPop=rPop,
-                 mother=pop@id[crossPlan[,1]],
-                 father=pop@id[crossPlan[,2]],
-                 iMother=pop@iid[crossPlan[,1]],
-                 iFather=pop@iid[crossPlan[,2]],
-                 femaleParentPop=pop,
-                 maleParentPop=pop,
-                 hist=hist,
-                 simParam=simParam,
-                 nThreads=nThreads))
+  .checkPopClass(pop)
+  # Crossing a population with itself is a cross between two populations
+  # that happen to be the same
+  makeCross2(females=pop, males=pop, crossPlan=crossPlan,
+             nProgeny=nProgeny, simParam=simParam, nThreads=nThreads)
 }
 
 #' @title Make random crosses
@@ -175,16 +95,16 @@ randCross = function(pop, nCrosses, nProgeny=1,
                      balance=TRUE, parents=NULL,
                      ignoreSexes=FALSE,
                      simParam=NULL, nThreads=NULL){
+  .checkPopClass(pop)
+  .checkNCrosses(nCrosses)
   simParam = getSimParam(simParam)
   
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   
+  # seq_len rather than 1:nInd, which is c(1, 0) for an empty population
+  # and would pass the check below
   if(is.null(parents)){
-    parents = 1:pop@nInd
+    parents = seq_len(pop@nInd)
   }else{
     parents = as.integer(parents)
   }
@@ -221,13 +141,7 @@ randCross = function(pop, nCrosses, nProgeny=1,
       female = female[sample.int(nFemale, nFemale)]
       female = rep(female, length.out=nCrosses)
       tmp = male[sample.int(nMale, nMale)]
-      n = nCrosses%/%nMale + 1
-      male = NULL
-      for(i in seq_len(n)){
-        take = nMale - (i:(nMale+i-1))%%nMale
-        male = c(male, tmp[take])
-      }
-      male = male[1:nCrosses]
+      male = .balanceMales(tmp, nCrosses)
       crossPlan = cbind(female,male)
     }else{
       crossPlan = sampAllComb(nFemale,
@@ -283,7 +197,7 @@ randCross = function(pop, nCrosses, nProgeny=1,
 #' of progeny per parent. This argument occurs after ..., so the argument
 #' name must be matched exactly.
 #' @param restrInbr should selection restrict the expected increase
-#' in fixation, using \code{\link{selectOCS}}. If FALSE, parents are
+#' in fixation, using \code{\link{selectOC}}. If FALSE, parents are
 #' selected by truncation on \code{trait} and \code{use}. This argument
 #' occurs after ..., so the argument name must be matched exactly.
 #' @param inbrTarget the target for expected fixation when
@@ -291,7 +205,7 @@ randCross = function(pop, nCrosses, nProgeny=1,
 #' default of 0.01 with \code{inbrType="relative"} allows a loss of 1\%
 #' of the current heterozygosity per generation, which corresponds to an
 #' effective population size of 50 for a diploid. See
-#' \code{\link{selectOCS}}. This argument occurs after ..., so the
+#' \code{\link{selectOC}}. This argument occurs after ..., so the
 #' argument name must be matched exactly.
 #' @param inbrType either "relative", where \code{inbrTarget} is the
 #' allowed increase in expected fixation as a proportion of the
@@ -307,19 +221,41 @@ randCross = function(pop, nCrosses, nProgeny=1,
 #' to measure expected fixation. If TRUE, snpChip specifies which
 #' trait's QTL to use. This argument occurs after ..., so the argument
 #' name must be matched exactly.
+#' @param usePed should the pedigree relationship matrix of
+#' \code{\link{pedigreeA}} be used instead of genotypes to measure
+#' expected fixation when \code{restrInbr=TRUE}. The pedigree must have
+#' been tracked from the start of the simulation, see
+#' \code{\link[=SimParam-setTrackPed]{setTrackPed}}. If TRUE,
+#' \code{snpChip} is ignored and \code{useQtl} must be FALSE. This
+#' argument occurs after ..., so the argument name must be matched
+#' exactly.
 #' @param onShortfall what to do when fewer suitable candidates are
-#' available than requested. "warning" (the default) warns and uses all
-#' of them, "error" stops, and "none" uses them silently. This argument
+#' available than requested. "warning" warns and uses all of them,
+#' "error" stops, and "none" uses them silently. If \code{NULL}, the value
+#' of \code{simParam$onShortfall} is used, which is "warning" unless it
+#' has been changed. This argument occurs after ..., so the argument name
+#' must be matched exactly.
+#' @param onMissing what to do when suitable candidates have no value for
+#' the selection trait, as in \code{\link{selectInd}}. "error" stops,
+#' "warning" leaves them out with a warning, and "none" leaves them out
+#' silently. If \code{NULL}, the value of \code{simParam$onMissing} is
+#' used, which is "error" unless it has been changed. With \code{nFemale} and \code{nMale}, each
+#' sex is checked only for its own candidates, but a sex with no values at
+#' all cannot be ranked and is an error whatever \code{onMissing} says;
+#' for a trait recorded on one sex only, select on estimated breeding
+#' values instead. Not used when \code{restrInbr=TRUE}: selection with
+#' restricted inbreeding needs a value for every individual. This argument
 #' occurs after ..., so the argument name must be matched exactly.
 #'
 #' @details
 #' When \code{restrInbr=TRUE}, parents are selected with
-#' \code{\link{selectOCS}}, an approximation to optimal contribution
+#' \code{\link{selectOC}}, an approximation to optimal contribution
 #' selection that maximizes merit while restricting the expected
 #' increase in fixation. They are then crossed at random, exactly as
-#' when \code{restrInbr=FALSE}. See \code{\link{selectOCS}} for the
-#' method and for how \code{inbrTarget} and \code{inbrType} set the
-#' target.
+#' when \code{restrInbr=FALSE}. See \code{\link{selectOC}} for the
+#' method, for how \code{inbrTarget} and \code{inbrType} set the
+#' target, and for how the restriction differs with
+#' \code{usePed=TRUE}.
 #'
 #' The method assumes every selected parent contributes equally to the
 #' next generation. Setting \code{nInd} when the simulation uses sexes
@@ -358,37 +294,36 @@ selectCross = function(pop, nInd=NULL, nFemale=NULL, nMale=NULL, nCrosses,
                        simParam=NULL, nThreads=NULL, ..., balance=TRUE,
                        restrInbr=FALSE, inbrTarget=0.01,
                        inbrType="relative", snpChip=1, useQtl=FALSE,
-                       onShortfall="warning"){
-  onShortfall = checkShortfall(onShortfall)
+                       usePed=FALSE, onShortfall=NULL,
+                       onMissing=NULL){
   simParam = getSimParam(simParam)
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  onShortfall = resolveShortfall(onShortfall, simParam)
+  onMissing = resolveOnMissing(onMissing, simParam)
+  nThreads = .getNThreads(nThreads, simParam)
   if(!is(pop,"MultiPop")){
     checkNotEmpty(pop)
   }
   if(restrInbr){
     # randCross crosses only between sexes, so the parents selected
-    # with nInd cannot all contribute equally as selectOCS assumes
+    # with nInd cannot all contribute equally as selectOC assumes
     if(!is.null(nInd) && simParam$sexes!="no"){
       warning("restrInbr with nInd assumes each parent contributes equally, ",
               "which is only approximate when crosses must be between sexes; ",
               "consider nFemale and nMale instead")
     }
-    parents = selectOCS(pop=pop, nInd=nInd, nFemale=nFemale,
-                        nMale=nMale, trait=trait, use=use,
-                        selectTop=selectTop, inbrTarget=inbrTarget,
-                        inbrType=inbrType, snpChip=snpChip,
-                        useQtl=useQtl, returnPop=FALSE,
-                        simParam=simParam, nThreads=nThreads,
-                        onShortfall=onShortfall, ...)
+    parents = selectOC(pop=pop, nInd=nInd, nFemale=nFemale,
+                       nMale=nMale, trait=trait, use=use,
+                       selectTop=selectTop, inbrTarget=inbrTarget,
+                       inbrType=inbrType, snpChip=snpChip,
+                       useQtl=useQtl, returnPop=FALSE,
+                       simParam=simParam, nThreads=nThreads,
+                       onShortfall=onShortfall, usePed=usePed, ...)
   }else if(!is.null(nInd)){
     parents = selectInd(pop=pop, nInd=nInd, trait=trait, use=use,
                         sex="B", selectTop=selectTop,
                         returnPop=FALSE, simParam=simParam,
-                        nThreads=nThreads, onShortfall=onShortfall, ...)
+                        nThreads=nThreads, onShortfall=onShortfall,
+                        onMissing=onMissing, ...)
   }else{
     if(simParam$sexes=="no")
       stop("You must specify nInd when simParam$sexes is `no`")
@@ -399,11 +334,13 @@ selectCross = function(pop, nInd=NULL, nFemale=NULL, nMale=NULL, nCrosses,
     females = selectInd(pop=pop, nInd=nFemale, trait=trait, use=use,
                         sex="F", selectTop=selectTop,
                         returnPop=FALSE, simParam=simParam,
-                        nThreads=nThreads, onShortfall=onShortfall, ...)
+                        nThreads=nThreads, onShortfall=onShortfall,
+                        onMissing=onMissing, ...)
     males = selectInd(pop=pop, nInd=nMale, trait=trait, use=use,
                       sex="M", selectTop=selectTop,
                       returnPop=FALSE, simParam=simParam,
-                      nThreads=nThreads, onShortfall=onShortfall, ...)
+                      nThreads=nThreads, onShortfall=onShortfall,
+                      onMissing=onMissing, ...)
     parents = c(females,males)
   }
   
@@ -460,30 +397,23 @@ selectCross = function(pop, nInd=NULL, nFemale=NULL, nMale=NULL, nCrosses,
 #' @export
 makeCross2 = function(females, males, crossPlan, nProgeny=1, simParam=NULL,
                       nThreads=NULL){
+  .checkPopClass(females)
+  .checkPopClass(males)
   simParam = getSimParam(simParam)
   
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   
   if((females@ploidy%%2L != 0L) |
      (males@ploidy%%2L != 0L)){
-    stop("You can not cross indiviuals with odd ploidy levels")
+    stop("You can not cross individuals with odd ploidy levels")
   }
   
-  if(is.character(crossPlan)){ #Match by ID
-    crossPlan = cbind(match(crossPlan[,1],females@id),
-                      match(crossPlan[,2],males@id))
-    if(any(is.na(crossPlan))){
-      stop("Failed to match supplied IDs")
-    }
-  }
+  crossPlan = .matchCrossPlan(crossPlan, females@id, males@id)
   
-  if((max(crossPlan[,1])>nInd(females)) |
-     (max(crossPlan[,2])>nInd(males)) |
-     (min(crossPlan)<1L)){
+  # any() rather than max() and min(), which warn on the empty cross plan
+  # that zero crosses or zero progeny legitimately produce
+  if(any(crossPlan[,1]>nInd(females) | crossPlan[,2]>nInd(males) |
+         crossPlan<1L)){
     stop("Invalid crossPlan")
   }
   
@@ -504,39 +434,18 @@ makeCross2 = function(females, males, crossPlan, nProgeny=1, simParam=NULL,
                       rep(crossPlan[,2], times=nProgeny))
   }
   
-  tmp=cross(females@geno,
-            crossPlan[,1],
-            males@geno,
-            crossPlan[,2],
-            simParam$femaleMap,
-            simParam$maleMap,
-            .simGenLen(simParam, female=TRUE),
-            .simGenLen(simParam, female=FALSE),
-            simParam$isTrackRec,
-            females@ploidy,
-            males@ploidy,
-            simParam$v,
-            simParam$p,
-            simParam$femaleCentromere,
-            simParam$maleCentromere,
-            simParam$quadProb,
-            nThreads)
-  
-  dim(tmp$geno) = NULL # Account for matrix bug in RcppArmadillo
-  
-  rPop = new("RawPop",
+  tmp = .crossMeiosis(females, crossPlan[,1], males, crossPlan[,2],
+                      simParam, nThreads)
+
+  rPop = .buildPop("RawPop",
              nInd=nrow(crossPlan),
              nChr=females@nChr,
              ploidy=as.integer((females@ploidy+males@ploidy)/2),
              nLoci=females@nLoci,
              geno=tmp$geno)
   
-  if(simParam$isTrackRec){
-    hist = tmp$recHist
-  }else{
-    hist = NULL
-  }
-  
+  hist = tmp$recHist
+
   return(.newPop(rawPop=rPop,
                  mother=females@id[crossPlan[,1]],
                  father=males@id[crossPlan[,2]],
@@ -598,13 +507,10 @@ randCross2 = function(females, males, nCrosses, nProgeny=1,
                       balance=TRUE, femaleParents=NULL,
                       maleParents=NULL, ignoreSexes=FALSE,
                       simParam=NULL, nThreads=NULL){
+  .checkNCrosses(nCrosses)
   simParam = getSimParam(simParam)
   
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   
   #Set allowable parents
   if(is.null(femaleParents)){
@@ -650,13 +556,7 @@ randCross2 = function(females, males, nCrosses, nProgeny=1,
     female = female[sample.int(nFemale, nFemale)]
     female = rep(female, length.out=nCrosses)
     tmp = male[sample.int(nMale, nMale)]
-    n = nCrosses%/%nMale + 1
-    male = NULL
-    for(i in seq_len(n)){
-      take = nMale - (i:(nMale+i-1))%%nMale
-      male = c(male, tmp[take])
-    }
-    male = male[1:nCrosses]
+    male = .balanceMales(tmp, nCrosses)
     crossPlan = cbind(female,male)
   }else{
     crossPlan = sampAllComb(nFemale,
@@ -675,19 +575,38 @@ randCross2 = function(females, males, nCrosses, nProgeny=1,
 #'
 #' @description
 #' Creates selfed progeny from each individual in a
-#' population. Only works when sexes is "no".
+#' population. Sexes are ignored, so any individual can be selfed, and when
+#' the simulation uses sexes the progeny are given sexes as usual.
 #'
 #' @param pop an object of \code{\link{Pop-class}}
-#' @param nProgeny number of selfed progeny per individual. May be a single value 
-#' for all or a vector providing values for each individual.
+#' @param nProgeny number of selfed progeny per individual. May be a single value
+#' for all or a vector providing values for each individual. It applies only to
+#' the first generation of selfing when nGen is more than 1.
 #' @param parents an optional vector of indices for allowable parents
 #' @param keepParents should previous parents be used for mother and
-#' father.
+#' father. If \code{TRUE}, the progeny's mother and father are those of
+#' the individual selfed, so functions that read them, such as
+#' \code{\link{parentAverage}}, refer to its parents rather than to it.
 #' @param simParam an object of class \code{\link{SimParam}}. If
 #' \code{NULL}, the function uses the object named \code{SP} from the
 #' global environment.
 #' @param nThreads number of threads to use if OpenMP is available.
 #' If \code{NULL}, the number is obtained from \code{simParam$nThreads}.
+#' @param nGen number of generations of selfing. See details.
+#'
+#' @details
+#' When nGen is more than 1, the first generation makes nProgeny progeny from
+#' each individual and every later generation makes one offspring from each
+#' of those, which is single seed descent. Selfing an F1 with nProgeny=100
+#' and nGen=4 thus gives a family of 100 F5 individuals.
+#'
+#' Only the last generation is returned. This is faster than calling the
+#' function once per generation, because the populations in between are not
+#' created. Their individuals are still given IDs and, if tracking is turned
+#' on, added to the pedigree and recombination history. They are not given
+#' genetic values or phenotypes, and the \code{finalizePop} function of
+#' \code{\link{SimParam}} is not applied to them. The results from a seed
+#' therefore differ from those of calling the function once per generation.
 #'
 #' @return Returns an object of \code{\link{Pop-class}}
 #'
@@ -707,28 +626,35 @@ randCross2 = function(females, males, nCrosses, nProgeny=1,
 #' #Self pollinate each individual
 #' pop2 = self(pop, simParam=SP)
 #'
+#' #Four generations of single seed descent, with 5 lines per individual
+#' pop3 = self(pop, nProgeny=5, nGen=4, simParam=SP)
+#'
 #' @export
 self = function(pop, nProgeny=1, parents=NULL, keepParents=TRUE,
-                simParam=NULL, nThreads=NULL){
+                simParam=NULL, nThreads=NULL, nGen=1){
+  .checkPopClass(pop, multiPop=TRUE)
   
   simParam = getSimParam(simParam)
   
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
+  nThreads = .getNThreads(nThreads, simParam)
+  
+  if(!is.numeric(nGen) || length(nGen)!=1L || is.na(nGen) ||
+     nGen<1 || nGen>.Machine$integer.max || nGen!=round(nGen)){
+    stop("nGen must be a single whole number of one or more")
   }
+  nGen = as.integer(nGen)
   
   if(is(pop,"MultiPop")){
     if(!is.null(parents)) stop("parents must be NULL for a MultiPop")
     pop@pops = lapply(pop@pops, self, nProgeny=nProgeny,
                       parents=NULL, keepParents=keepParents,
-                      simParam=simParam, nThreads=nThreads)
+                      simParam=simParam, nThreads=nThreads, nGen=nGen)
     return(pop)
   }
   
+  # An empty population selfs to an empty population, as it does in makeDH
   if(is.null(parents)){
-    parents = 1:pop@nInd
+    parents = seq_len(pop@nInd)
   }else{
     parents = as.integer(parents)
     # The C++ code indexes the genotypes with these directly, so an index
@@ -758,71 +684,70 @@ self = function(pop, nProgeny=1, parents=NULL, keepParents=TRUE,
     crossPlan = rep(parents, times=nProgeny)
   }
   
-  crossPlan = cbind(crossPlan,crossPlan)
-  
-  tmp = cross(pop@geno,
-              crossPlan[,1],
-              pop@geno,
-              crossPlan[,2],
-              simParam$femaleMap,
-              simParam$maleMap,
-              .simGenLen(simParam, female=TRUE),
-              .simGenLen(simParam, female=FALSE),
-              simParam$isTrackRec,
-              pop@ploidy,
-              pop@ploidy,
-              simParam$v,
-              simParam$p,
-              simParam$femaleCentromere,
-              simParam$maleCentromere,
-              simParam$quadProb,
-              nThreads)
-  
-  dim(tmp$geno) = NULL # Account for matrix bug in RcppArmadillo
-  
-  rPop = new("RawPop",
-             nInd=nrow(crossPlan),
+  tmp = .crossMeiosis(pop, crossPlan, pop, crossPlan,
+                      simParam, nThreads, nGen=nGen)
+
+  rPop = .buildPop("RawPop",
+             nInd=length(crossPlan),
              nChr=pop@nChr,
              ploidy=pop@ploidy,
              nLoci=pop@nLoci,
              geno=tmp$geno)
   
-  if(simParam$isTrackRec){
-    hist = tmp$recHist
+  hist = tmp$recHist
+  parentId = pop@id[crossPlan]
+  parentIid = pop@iid[crossPlan]
+  
+  # The individuals of the generations before the last are recorded here,
+  # in the order of their iids, as .newPop would have recorded them
+  if(nGen>1L && rPop@nInd>0L){
+    between = seq_len(rPop@nInd*(nGen-1L))
+    iid = simParam$lastId + between
+    lastId = iid[length(iid)]
+    if(simParam$isTrackPed){
+      # Each individual's parent is at its position in the generation before
+      parent = c(parentIid, iid)[between]
+      if(simParam$isTrackRec){
+        simParam$addToRec(lastId, as.character(iid), parent, parent,
+                          FALSE, hist[between], pop@ploidy)
+        hist = hist[-between]
+      }else{
+        simParam$addToPed(lastId, as.character(iid), parent, parent, FALSE)
+      }
+    }else{
+      simParam$updateLastId(lastId)
+    }
+    parentIid = iid[seq.int(to=length(iid), length.out=rPop@nInd)]
+    parentId = as.character(parentIid)
+  }
+
+  if(keepParents){
+    mother = pop@mother[crossPlan]
+    father = pop@father[crossPlan]
   }else{
-    hist = NULL
+    mother = parentId
+    father = parentId
   }
   
-  if(keepParents){
-    return(.newPop(rawPop=rPop,
-                   mother=pop@mother[crossPlan[,1]],
-                   father=pop@father[crossPlan[,1]],
-                   iMother=pop@iid[crossPlan[,1]],
-                   iFather=pop@iid[crossPlan[,1]],
-                   femaleParentPop=pop,
-                   maleParentPop=pop,
-                   hist=hist,
-                   simParam=simParam,
-                   nThreads=nThreads))
-  }else{
-    return(.newPop(rawPop=rPop,
-                   mother=pop@id[crossPlan[,1]],
-                   father=pop@id[crossPlan[,1]],
-                   iMother=pop@iid[crossPlan[,1]],
-                   iFather=pop@iid[crossPlan[,1]],
-                   femaleParentPop=pop,
-                   maleParentPop=pop,
-                   hist=hist,
-                   simParam=simParam,
-                   nThreads=nThreads))
-  }
+  return(.newPop(rawPop=rPop,
+                 mother=mother,
+                 father=father,
+                 iMother=parentIid,
+                 iFather=parentIid,
+                 femaleParentPop=pop,
+                 maleParentPop=pop,
+                 hist=hist,
+                 simParam=simParam,
+                 nThreads=nThreads))
 }
 
 #' @title Generates DH lines
 #'
 #' @description Creates DH lines from each individual in a population.
 #' Only works with diploid individuals. For polyploids, use
-#' \code{\link{reduceGenome}} and \code{\link{doubleGenome}}.
+#' \code{\link{reduceGenome}} and \code{\link{doubleGenome}}. Sexes are
+#' ignored, so DH lines can be made from any individual, and when the
+#' simulation uses sexes the DH lines are given sexes as usual.
 #'
 #' @param pop an object of 'Pop' superclass
 #' @param nDH total number of DH lines per individual. May be a single
@@ -831,7 +756,9 @@ self = function(pop, nProgeny=1, parents=NULL, keepParents=TRUE,
 #' individual produces any the function returns an empty population.
 #' @param useFemale should female recombination rates be used.
 #' @param keepParents should previous parents be used for mother and
-#' father.
+#' father. If \code{TRUE}, the DH lines' mother and father are those of
+#' the individual they come from, so functions that read them, such as
+#' \code{\link{parentAverage}}, refer to its parents rather than to it.
 #' @param simParam an object of class \code{\link{SimParam}}. If
 #' \code{NULL}, the function uses the object named \code{SP} from the
 #' global environment.
@@ -859,13 +786,10 @@ self = function(pop, nProgeny=1, parents=NULL, keepParents=TRUE,
 #' @export
 makeDH = function(pop, nDH=1, useFemale=TRUE, keepParents=TRUE,
                   simParam=NULL, nThreads=NULL){
+  .checkPopClass(pop, multiPop=TRUE)
   simParam = getSimParam(simParam)
   
-  if(is.null(nThreads)){
-    nThreads = simParam$nThreads
-  }else{
-    nThreads = as.integer(nThreads)
-  }
+  nThreads = .getNThreads(nThreads, simParam)
   
   if(is(pop,"MultiPop")){
     # Each population in a MultiPop has its own number of individuals, so
@@ -899,39 +823,17 @@ makeDH = function(pop, nDH=1, useFemale=TRUE, keepParents=TRUE,
     return(newEmptyPop(ploidy=pop@ploidy, simParam=simParam))
   }
   
-  if(useFemale){
-    tmp = createDH2(pop@geno, nDH,
-                    simParam$femaleMap,
-                    .simGenLen(simParam, female=TRUE),
-                    simParam$v,
-                    simParam$p,
-                    simParam$isTrackRec,
-                    nThreads)
-  }else{
-    tmp = createDH2(pop@geno, nDH,
-                    simParam$maleMap,
-                    .simGenLen(simParam, female=FALSE),
-                    simParam$v,
-                    simParam$p,
-                    simParam$isTrackRec,
-                    nThreads)
-  }
-  
-  dim(tmp$geno) = NULL # Account for matrix bug in RcppArmadillo
-  
-  rPop = new("RawPop",
+  tmp = .dhMeiosis(pop, nDH, useFemale, simParam, nThreads)
+
+  rPop = .buildPop("RawPop",
              nInd=as.integer(sum(nDH)),
              nChr=pop@nChr,
              ploidy=pop@ploidy,
              nLoci=pop@nLoci,
              geno=tmp$geno)
   
-  if(simParam$isTrackRec){
-    hist = tmp$recHist
-  }else{
-    hist = NULL
-  }
-  
+  hist = tmp$recHist
+
   if(keepParents){
     return(.newPop(rawPop=rPop,
                    mother=rep(pop@mother, times=nDH),
@@ -978,7 +880,7 @@ makeDH = function(pop, nDH=1, useFemale=TRUE, keepParents=TRUE,
 #
 # Each pass assigns a number to everyone whose parents already have one, so
 # the number of passes needed is the depth of the pedigree rather than its
-# size. The work of a pass is vectorised over the whole pedigree, which
+# size. The work of a pass is vectorized over the whole pedigree, which
 # keeps the interpreted part of the cost proportional to the depth alone.
 #
 # A pass that assigns nothing leaves the state exactly as it was, so no
@@ -1095,6 +997,30 @@ checkRecombArgs = function(dots){
   return(dots)
 }
 
+# Checks the recombination settings of simParam before they reach the C++
+# meiosis code. They are plain fields that the user sets directly, so
+# nothing checks them when they are set, and a value out of range gives
+# meaningless crossovers or none at all.
+.checkRecombSettings = function(simParam){
+  tryCatch(checkRecombArgs(list(v=simParam$v, p=simParam$p,
+                                quadProb=simParam$quadProb)),
+           error=function(e){
+             stop("invalid recombination setting in simParam: ",
+                  conditionMessage(e), call.=FALSE)
+           })
+  invisible(NULL)
+}
+
+# nCrosses must be a whole number, zero or more. A negative number makes
+# the functions that sample crosses loop forever.
+.checkNCrosses = function(nCrosses){
+  if(!is.numeric(nCrosses) || length(nCrosses)!=1L ||
+     !is.finite(nCrosses) || nCrosses<0 || nCrosses!=round(nCrosses)){
+    stop("nCrosses must be a single whole number, zero or more")
+  }
+  invisible(NULL)
+}
+
 # Build the temporary SimParam used when a crossing function is given a map
 # population, which is taken to mean that no simulation has been set up yet
 #
@@ -1106,7 +1032,10 @@ checkRecombArgs = function(dots){
 # traits, is never written to the global environment, and goes out of scope
 # when the caller returns.
 mapSimParam = function(mapPop, dots, nThreads){
-  simParam = SimParam$new(mapPop)
+  # Dense storage, whatever the default, because the caller returns the
+  # genotypes in a MapPop, which holds them itself, and this SimParam goes
+  # out of scope with any genotypes it stored
+  simParam = SimParam$new(mapPop, genoStorage="dense")
   # Anything not supplied keeps SimParam's own default, so the defaults
   # are never written down twice
   if(!is.null(dots[["v"]])){
@@ -1215,6 +1144,18 @@ checkPedigreeInput = function(id, mother, father, DH, nSelf,
     dropped = names(nUse)[nUse<2L]
     mother[mother%in%dropped] = NA_character_
     father[father%in%dropped] = NA_character_
+  }
+
+  # Many pedigree files write an unknown parent as 0. Unless unknownParent
+  # says so, "0" names an individual, and adding it makes every individual
+  # that uses it related through one shared founder, so say so. With matchID
+  # an added name is only simulated if it is matched, which is deliberate, and
+  # otherwise it is either skipped or an error, so there is nothing to warn of
+  if(!matchID & "0"%in%toAdd){
+    warning("\"0\" is used as a parent but is not in id, so it is added as ",
+            "an individual and the individuals using it are related through ",
+            "it. If \"0\" means an unknown parent, use unknownParent=\"0\"",
+            call.=FALSE)
   }
 
   # Sorting the added names keeps the result the same however the supplied
@@ -1385,7 +1326,8 @@ resolveFounders = function(id, mother, father, founderIds, nFounderInd,
 #' @param DH an optional vector indicating if an individual
 #' should be made a doubled haploid.
 #' @param nSelf an optional vector indicating how many generations an
-#' individual should be selfed.
+#' individual should be selfed. Uses the nGen argument of
+#' \code{\link{self}}.
 #' @param useFemale If creating DH lines, should female recombination
 #' rates be used. This parameter has no effect if recombRatio=1.
 #' @param simParam an object of class \code{\link{SimParam}}. If
@@ -1432,8 +1374,10 @@ resolveFounders = function(id, mother, father, founderIds, nFounderInd,
 #' \code{NA} or one of the values given as unknownParent, and any other
 #' value names an individual. By default \code{NA} is the only unknown
 #' value, so a parent of \code{0} names an individual called "0" unless
-#' \code{unknownParent="0"} is given. An id of \code{NA}, or an id that is
-#' one of the unknownParent values, is not allowed.
+#' \code{unknownParent="0"} is given. If matchID is FALSE, a warning is given
+#' when such an individual is added, because many pedigree files use 0 for an
+#' unknown parent. An id of \code{NA}, or an id that is one of the
+#' unknownParent values, is not allowed.
 #'
 #' The pedigree is extended backwards before it is used, so that every
 #' parent is either another row of the pedigree or unknown. An individual
@@ -1555,11 +1499,7 @@ pedigreeCross = function(founderPop, id, mother, father, matchID=FALSE,
     
     simParam = getSimParam(simParam)
     
-    if(is.null(nThreads)){
-      nThreads = simParam$nThreads
-    }else{
-      nThreads = as.integer(nThreads)
-    }
+    nThreads = .getNThreads(nThreads, simParam)
   }
   
   if(simParam$sexes!="no"){
@@ -1683,20 +1623,25 @@ pedigreeCross = function(founderPop, id, mother, father, matchID=FALSE,
       genInd = genInd[order(partRow)]
     }
 
-    # Selfing, a round at a time across everyone that still has one to do.
-    # Individuals needing fewer rounds are held back rather than left out,
-    # so that a generation stays in the order its pedigree rows have.
+    # Selfing, with one call for all the individuals selfed the same number
+    # of times, which are then put back in the order the pedigree has them
     nSelfGen = nSelf[idx]
-    for(selfRound in seq_len(max(nSelfGen))){
-      take = which(nSelfGen>=selfRound)
-      if(length(take)==length(idx)){
-        genInd = self(genInd, simParam=simParam, nThreads=nThreads)
+    if(any(nSelfGen>0L)){
+      selfTimes = sort(unique(nSelfGen))
+      selfAt = lapply(selfTimes, function(x) which(nSelfGen==x))
+      selfed = vector("list", length(selfTimes))
+      for(i in seq_along(selfTimes)){
+        if(selfTimes[i]==0L){
+          selfed[[i]] = genInd[selfAt[[i]]]
+        }else{
+          selfed[[i]] = self(genInd, parents=selfAt[[i]], simParam=simParam,
+                             nThreads=nThreads, nGen=selfTimes[i])
+        }
+      }
+      if(length(selfed)==1L){
+        genInd = selfed[[1]]
       }else{
-        rest = which(nSelfGen<selfRound)
-        genInd = mergePops(list(self(genInd, parents=take,
-                                     simParam=simParam, nThreads=nThreads),
-                                genInd[rest]))
-        genInd = genInd[order(c(take, rest))]
+        genInd = mergePops(selfed)[order(unlist(selfAt))]
       }
     }
 
@@ -1739,10 +1684,13 @@ pedigreeCross = function(founderPop, id, mother, father, matchID=FALSE,
     output = output[order(builtRow)]
   }
 
-  # Copy over names
+  # Copy over names. An unknown parent is "0", as it is for the individuals
+  # newPop makes.
   output@id = id[build]
   output@mother = mother[build]
   output@father = father[build]
+  output@mother[is.na(output@mother)] = "0"
+  output@father[is.na(output@father)] = "0"
   
   if(mapInput){
     # Give back what the user can start a simulation from: their genetic map,
@@ -1766,4 +1714,153 @@ pedigreeCross = function(founderPop, id, mother, father, matchID=FALSE,
   }
   
   return(output)
+}
+
+# Males of a balanced crossing plan, with each used as equally as possible.
+# The males are taken in reverse order, over and over, starting one place
+# further along on each pass, so that when there are as many females as
+# males, or a multiple, a female meets a different male each time.
+.balanceMales = function(male, nCrosses){
+  nMale = length(male)
+  cross = seq_len(nCrosses) - 1L
+  pass = cross%/%nMale + 1L
+  male[nMale - (pass + cross%%nMale)%%nMale]
+}
+
+# Meiosis -----------------------------------------------------------------------
+
+# The helpers below run meiosis for the crossing functions, whichever way the
+# simulation stores genotypes. Each returns a list holding geno, which is
+# either the progeny's genotypes or, when genoStorage is "founder", their
+# genome keys, and recHist, the recombination histories or NULL when they
+# are not tracked.
+#
+# With genotypes stored by founder haplotype, the histories are made without
+# genotypes by crossHist, createDH2Hist or createReducedGenomeHist, which
+# make exactly the random draws that cross, createDH2 and
+# createReducedGenome make, so the two modes give the same progeny from a
+# seed. The progeny's genomes are then composed from the histories and their
+# parents' genomes.
+
+# Crosses females[mother] with males[father]. With nGen above one, the
+# progeny are then selfed, with one offspring each, until there have been
+# nGen generations. The genotypes are those of the last generation, and
+# recHist covers every generation, one after another.
+.crossMeiosis = function(females, mother, males, father, simParam, nThreads,
+                         nGen=1L){
+  .checkRecombSettings(simParam)
+  mother = as.integer(mother)
+  father = as.integer(father)
+  if(.isFounderStorage(simParam)){
+    tmp = crossHist(females@nInd,
+                    mother,
+                    males@nInd,
+                    father,
+                    simParam$femaleMap,
+                    simParam$maleMap,
+                    .simGenLen(simParam, female=TRUE),
+                    .simGenLen(simParam, female=FALSE),
+                    females@ploidy,
+                    males@ploidy,
+                    simParam$v,
+                    simParam$p,
+                    simParam$femaleCentromere,
+                    simParam$maleCentromere,
+                    simParam$quadProb,
+                    nThreads,
+                    nGen,
+                    simParam$isTrackRec || nGen==1L)
+    geno = .composeProgeny(tmp$traced, females, mother, males, father,
+                           simParam, nThreads)
+  }else{
+    tmp = cross(females@geno,
+                mother,
+                males@geno,
+                father,
+                simParam$femaleMap,
+                simParam$maleMap,
+                .simGenLen(simParam, female=TRUE),
+                .simGenLen(simParam, female=FALSE),
+                simParam$isTrackRec,
+                females@ploidy,
+                males@ploidy,
+                simParam$v,
+                simParam$p,
+                simParam$femaleCentromere,
+                simParam$maleCentromere,
+                simParam$quadProb,
+                nThreads,
+                nGen)
+    geno = tmp$geno
+    dim(geno) = NULL # Account for matrix bug in RcppArmadillo
+  }
+  return(list(geno=geno,
+              recHist=if(simParam$isTrackRec) tmp$recHist else NULL))
+}
+
+# Makes nDH doubled haploids from each individual of pop
+.dhMeiosis = function(pop, nDH, useFemale, simParam, nThreads){
+  .checkRecombSettings(simParam)
+  if(useFemale){
+    genMap = simParam$femaleMap
+    genLen = .simGenLen(simParam, female=TRUE)
+  }else{
+    genMap = simParam$maleMap
+    genLen = .simGenLen(simParam, female=FALSE)
+  }
+  if(.isFounderStorage(simParam)){
+    tmp = createDH2Hist(pop@ploidy, nDH, genMap, genLen,
+                        simParam$v, simParam$p, nThreads)
+    parent = rep(seq_len(pop@nInd), times=nDH)
+    geno = .composeProgeny(tmp$recHist, pop, parent, pop, parent, simParam,
+                           nThreads)
+  }else{
+    tmp = createDH2(pop@geno, nDH, genMap, genLen,
+                    simParam$v, simParam$p, simParam$isTrackRec, nThreads)
+    geno = tmp$geno
+    dim(geno) = NULL # Account for matrix bug in RcppArmadillo
+  }
+  return(list(geno=geno,
+              recHist=if(simParam$isTrackRec) tmp$recHist else NULL))
+}
+
+# Samples nProgeny gametes from each individual of pop, using the genetic
+# map, genetic lengths and centromeres given
+.reducedMeiosis = function(pop, nProgeny, genMap, genLen, centromere,
+                           simParam, nThreads){
+  .checkRecombSettings(simParam)
+  if(.isFounderStorage(simParam)){
+    tmp = createReducedGenomeHist(nProgeny, genMap, genLen,
+                                  simParam$v, simParam$p, pop@ploidy,
+                                  centromere, simParam$quadProb, nThreads)
+    parent = rep(seq_len(pop@nInd), times=nProgeny)
+    geno = .composeProgeny(tmp$recHist, pop, parent, pop, parent, simParam,
+                           nThreads)
+  }else{
+    tmp = createReducedGenome(pop@geno, nProgeny, genMap, genLen,
+                              simParam$v, simParam$p, simParam$isTrackRec,
+                              pop@ploidy, centromere, simParam$quadProb,
+                              nThreads)
+    geno = tmp$geno
+    dim(geno) = NULL # Account for matrix bug in RcppArmadillo
+  }
+  return(list(geno=geno,
+              recHist=if(simParam$isTrackRec) tmp$recHist else NULL))
+}
+
+# Composes and stores the genomes of progeny from their recombination
+# histories, whose sources are the chromosome copies of females[mother] and
+# males[father], and returns their keys
+.composeProgeny = function(recHist, females, mother, males, father,
+                           simParam, nThreads){
+  if(!.isGenomeKeys(females@geno) || !.isGenomeKeys(males@geno)){
+    stop("parents hold their own genotypes, but the SimParam stores ",
+         "genotypes by founder haplotype")
+  }
+  motherRec = simParam$genomes(females@geno$key[mother],
+                               females@geno$tag[mother])
+  fatherRec = simParam$genomes(males@geno$key[father],
+                               males@geno$tag[father])
+  records = composeGenomes(recHist, motherRec, fatherRec, nThreads)
+  return(simParam$addGenomes(records))
 }

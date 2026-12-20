@@ -116,7 +116,7 @@ test_that("mutate is a generic that forwards what it cannot handle", {
   # A data.frame is not a population, so it goes to the next mutate on the
   # search path rather than to an error. The call is qualified because an
   # attached mutate would otherwise be found before the generic, which is
-  # exactly the situation being modelled.
+  # exactly the situation being modeled.
   other = new.env()
   assign("mutate", function(pop, ...) "forwarded", envir = other)
   attach(other, name = "testOtherMutate", warn.conflicts = FALSE)
@@ -182,6 +182,41 @@ test_that("NamedMapPop subsetting by id", {
   expect_error(mapPop["a"])
 })
 
+test_that("DUPLICATE ids select every individual that carries them", {
+  founderPop = quickHaplo(nInd=4, nChr=1, segSites=10)
+  SP = SimParam$new(founderPop)
+  SP$nThreads = 1L
+  SP$addTraitA(5)
+  SP$setVarE(h2=0.5)
+  pop = newPop(founderPop, simParam=SP)
+  # Combining a population with itself repeats every id
+  twice = suppressWarnings(c(pop, pop))
+
+  # Each id gives all of its individuals, in population order, and the ids
+  # keep the order they are given in
+  expect_identical(twice[c("2","1")]@iid, twice@iid[c(2,6,1,5)])
+  expect_identical(twice[c("3","3")]@iid, twice@iid[c(3,7,3,7)])
+  expect_error(twice[c("1","z")], "invalid individuals")
+
+  # The same holds for candidates given by id
+  expect_identical(sort(selectInd(twice, 8, use="rand", candidates="4",
+                                  returnPop=FALSE, onShortfall="none",
+                                  simParam=SP)),
+                   c(4L,8L))
+
+  # And for a NamedMapPop and a HybridPop
+  named = new("NamedMapPop", id=c("a","b","a","c"),
+              mother=rep("0",4), father=rep("0",4), founderPop)
+  expect_identical(named[c("c","a")]@id, c("c","a","a"))
+  expect_equal(pullSegSiteGeno(named[c("c","a")]),
+               pullSegSiteGeno(named)[c(4,1,3), , drop=FALSE])
+  hybrid = suppressWarnings(hybridCross(pop[1:2], pop[3:4],
+                                        returnHybridPop=TRUE,
+                                        simParam=SP))
+  hybrid@id[3] = hybrid@id[1]
+  expect_identical(hybrid[hybrid@id[1]]@gv, hybrid@gv[c(1,3), , drop=FALSE])
+})
+
 test_that("getSimParam returns a supplied SimParam and refuses anything else", {
   founderPop = quickHaplo(nInd = 2, nChr = 1, segSites = 10)
   SP = SimParam$new(founderPop)
@@ -218,4 +253,43 @@ test_that("getSimParam falls back to a SimParam called SP in the global environm
   assign("SP", globalSP, envir = .GlobalEnv)
   expect_identical(AlphaSimR:::getSimParam(), globalSP)
   expect_equal(newPop(founderPop)@nInd, 2L)
+})
+
+test_that("SUBSET populations take the genotypes R's own indexing would", {
+  set.seed(179)
+  # A chromosome of one byte, one that does not fill its last byte, and more
+  for(ploidy in c(2L, 4L)){
+    map = quickHaplo(nInd=9, nChr=3, segSites=c(3, 21, 40), ploidy=ploidy)
+    SP = SimParam$new(map)
+    SP$nThreads = 1L
+    pops = list(new("RawPop", nInd=map@nInd, nChr=map@nChr, ploidy=map@ploidy,
+                    nLoci=map@nLoci, geno=map@geno),
+                map, newPop(map, simParam=SP))
+    index = list(1, 4:6, c(9, 1, 5), c(2, 2, 2), -1, -(2:9), 2.9, c(0, 3),
+                 integer(), 0, rep(c(TRUE, FALSE, FALSE), 3), TRUE, 1:9)
+    for(pop in pops){
+      for(i in index){
+        sub = pop[i]
+        expected = lapply(pop@geno, function(x) x[, , i, drop=FALSE])
+        expect_identical(sub@geno, expected)
+        expect_identical(sub@nInd, dim(expected[[1]])[3])
+      }
+      for(bad in list(10, -10, c(1, NA), rep(TRUE, 10), c(-1, 1))){
+        expect_error(pop[bad])
+      }
+    }
+  }
+  # The population subset is left as it was
+  before = unserialize(serialize(map@geno, NULL))
+  sub = map[2:3]
+  sub@geno[[1]][] = as.raw(0)
+  expect_identical(map@geno, before)
+})
+
+test_that("SUBSET genotypes refuse individuals outside the population", {
+  map = quickHaplo(nInd=3, nChr=1, segSites=10)
+  expect_error(AlphaSimR:::subsetGeno(map@geno, 0L), "outside the population")
+  expect_error(AlphaSimR:::subsetGeno(map@geno, 4L), "outside the population")
+  expect_error(AlphaSimR:::subsetGeno(map@geno, NA_integer_),
+               "outside the population")
 })

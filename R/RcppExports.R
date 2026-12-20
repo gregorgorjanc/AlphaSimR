@@ -24,7 +24,9 @@
 #' This is an independent implementation of the published method. It shares
 #' no code with the FaST-LMM software distributed by Microsoft.
 #'
-#' @param y a matrix with n rows and 1 column
+#' @param y a matrix with n rows and 1 column, for one trait, without
+#' missing values. Remove the row of a record with a missing value from every
+#' argument that has one row per record.
 #' @param X a matrix with n rows and x columns. Columns that are linearly
 #' dependent on the others are dropped and get a fixed effect of zero. An
 #' intercept, a column whose values are all the same, is always kept.
@@ -41,95 +43,16 @@ solveRRBLUP <- function(y, X, M) {
     .Call(`_AlphaSimR_solveRRBLUP`, y, X, M)
 }
 
-#' @title Solve RR-BLUP with EM
-#'
-#' @description
-#' Solves a univariate mixed model of form \eqn{y=X\beta+Mu+e} using
-#' the Expectation-Maximization algorithm.
-#'
-#' @param Y a matrix with n rows and 1 column
-#' @param X a matrix with n rows and x columns
-#' @param M a matrix with n rows and m columns
-#' @param Vu initial guess for variance of marker effects
-#' @param Ve initial guess for error variance
-#' @param tol tolerance for declaring convergence
-#' @param maxIter maximum iteration for attempting convergence
-#' @param useEM should EM algorithm be used. If false, no estimation of
-#' variance components is performed. The initial values are treated as true.
-#'
-#' @details
-#' The model is solved in one of two ways. Henderson's mixed model equations
-#' work with a square matrix of the fixed effects plus the markers. Written
-#' on the records instead, the model works with a square matrix of the
-#' records. The two give the same answer, and the cost of each is the cost of
-#' the other with the number of records and the number of markers exchanged,
-#' so the smaller of those two numbers names the cheaper method.
-#'
-#' Estimating variance components requires the trace of the marker block of
-#' the inverse coefficient matrix, which only Henderson's equations supply, so
-#' \code{useEM = TRUE} always uses the marker side however many records there
-#' are. With \code{useEM = FALSE} the choice is free and the cheaper method is
-#' taken.
-#'
-#' @export
-solveRRBLUP_EM <- function(Y, X, M, Vu, Ve, tol, maxIter, useEM) {
+.solveRRBLUP_EM <- function(Y, X, M, Vu, Ve, tol, maxIter, useEM) {
     .Call(`_AlphaSimR_solveRRBLUP_EM`, Y, X, M, Vu, Ve, tol, maxIter, useEM)
 }
 
-#' @title Solve RR-BLUP with EM and 2 random effects
-#'
-#' @description
-#' Solves a univariate mixed model of form \eqn{y=X\beta+M_1u_1+M_2u_2+e} using
-#' the Expectation-Maximization algorithm.
-#'
-#' @param Y a matrix with n rows and 1 column
-#' @param X a matrix with n rows and x columns
-#' @param M1 a matrix with n rows and m1 columns
-#' @param M2 a matrix with n rows and m2 columns
-#' @param Vu1 initial guess for variance of the first marker effects
-#' @param Vu2 initial guess for variance of the second marker effects
-#' @param Ve initial guess for error variance
-#' @param tol tolerance for declaring convergence
-#' @param maxIter maximum iteration for attempting convergence
-#' @param useEM should EM algorithm be used. If false, no estimation of
-#' variance components is performed. The initial values are treated as true.
-#'
-#' @export
-solveRRBLUP_EM2 <- function(Y, X, M1, M2, Vu1, Vu2, Ve, tol, maxIter, useEM) {
+.solveRRBLUP_EM2 <- function(Y, X, M1, M2, Vu1, Vu2, Ve, tol, maxIter, useEM) {
     .Call(`_AlphaSimR_solveRRBLUP_EM2`, Y, X, M1, M2, Vu1, Vu2, Ve, tol, maxIter, useEM)
 }
 
-#' @title Solve RR-BLUP with EM and 3 random effects
-#'
-#' @description
-#' Solves a univariate mixed model of form \eqn{y=X\beta+M_1u_1+M_2u_2+M_3u_3+e} using
-#' the Expectation-Maximization algorithm.
-#'
-#' @param Y a matrix with n rows and 1 column
-#' @param X a matrix with n rows and x columns
-#' @param M1 a matrix with n rows and m1 columns
-#' @param M2 a matrix with n rows and m2 columns
-#' @param M3 a matrix with n rows and m3 columns
-#' @param Vu1 initial guess for variance of the first marker effects
-#' @param Vu2 initial guess for variance of the second marker effects
-#' @param Vu3 initial guess for variance of the third marker effects
-#' @param Ve initial guess for error variance
-#' @param tol tolerance for declaring convergence
-#' @param maxIter maximum iteration for attempting convergence
-#' @param useEM should EM algorithm be used. If false, no estimation of
-#' variance components is performed. The initial values are treated as true.
-#'
-#' @export
-solveRRBLUP_EM3 <- function(Y, X, M1, M2, M3, Vu1, Vu2, Vu3, Ve, tol, maxIter, useEM) {
+.solveRRBLUP_EM3 <- function(Y, X, M1, M2, M3, Vu1, Vu2, Vu3, Ve, tol, maxIter, useEM) {
     .Call(`_AlphaSimR_solveRRBLUP_EM3`, Y, X, M1, M2, M3, Vu1, Vu2, Vu3, Ve, tol, maxIter, useEM)
-}
-
-callFastRRBLUP <- function(y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads) {
-    .Call(`_AlphaSimR_callFastRRBLUP`, y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads)
-}
-
-callFastRRBLUP_MV <- function(Y, x, pop, lociPerChr, lociLoc, VuIn, VeIn, maxIter, estVarComp, subset, nThreads) {
-    .Call(`_AlphaSimR_callFastRRBLUP_MV`, Y, x, pop, lociPerChr, lociLoc, VuIn, VeIn, maxIter, estVarComp, subset, nThreads)
 }
 
 callRRBLUP <- function(y, x, pop, lociPerChr, lociLoc, nThreads, theta) {
@@ -140,40 +63,32 @@ callRRBLUP2 <- function(y, x, pop, lociPerChr, lociLoc, Vu, Ve, tol, maxIter, us
     .Call(`_AlphaSimR_callRRBLUP2`, y, x, pop, lociPerChr, lociLoc, Vu, Ve, tol, maxIter, useEM, nThreads)
 }
 
-callRRBLUP_D <- function(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta) {
-    .Call(`_AlphaSimR_callRRBLUP_D`, y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta)
+callRRBLUP_D <- function(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart) {
+    .Call(`_AlphaSimR_callRRBLUP_D`, y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart)
 }
 
 callRRBLUP_D2 <- function(y, x, pop, lociPerChr, lociLoc, maxIter, Va, Vd, Ve, tol, useEM, nThreads) {
     .Call(`_AlphaSimR_callRRBLUP_D2`, y, x, pop, lociPerChr, lociLoc, maxIter, Va, Vd, Ve, tol, useEM, nThreads)
 }
 
-callRRBLUP_MV <- function(Y, x, pop, lociPerChr, lociLoc, maxIter, nThreads) {
-    .Call(`_AlphaSimR_callRRBLUP_MV`, Y, x, pop, lociPerChr, lociLoc, maxIter, nThreads)
+callRRBLUP_MV <- function(Y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, VuStart, VeStart) {
+    .Call(`_AlphaSimR_callRRBLUP_MV`, Y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, VuStart, VeStart)
 }
 
-callRRBLUP_GCA <- function(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta) {
-    .Call(`_AlphaSimR_callRRBLUP_GCA`, y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta)
+callRRBLUP_GCA <- function(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart) {
+    .Call(`_AlphaSimR_callRRBLUP_GCA`, y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart)
 }
 
 callRRBLUP_GCA2 <- function(y, x, pop, lociPerChr, lociLoc, maxIter, Vu1, Vu2, Ve, tol, useEM, nThreads) {
     .Call(`_AlphaSimR_callRRBLUP_GCA2`, y, x, pop, lociPerChr, lociLoc, maxIter, Vu1, Vu2, Ve, tol, useEM, nThreads)
 }
 
-callRRBLUP_SCA <- function(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta) {
-    .Call(`_AlphaSimR_callRRBLUP_SCA`, y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta)
+callRRBLUP_SCA <- function(y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart) {
+    .Call(`_AlphaSimR_callRRBLUP_SCA`, y, x, pop, lociPerChr, lociLoc, maxIter, nThreads, theta, VuStart, VeStart)
 }
 
 callRRBLUP_SCA2 <- function(y, x, pop, lociPerChr, lociLoc, maxIter, Vu1, Vu2, Vu3, Ve, tol, useEM, nThreads) {
     .Call(`_AlphaSimR_callRRBLUP_SCA2`, y, x, pop, lociPerChr, lociLoc, maxIter, Vu1, Vu2, Vu3, Ve, tol, useEM, nThreads)
-}
-
-writeASGenotypes <- function(g, locations, allLocations, snpchips, names, missing, fname) {
-    invisible(.Call(`_AlphaSimR_writeASGenotypes`, g, locations, allLocations, snpchips, names, missing, fname))
-}
-
-writeASHaplotypes <- function(g, locations, allLocations, snpchips, names, missing, fname) {
-    invisible(.Call(`_AlphaSimR_writeASHaplotypes`, g, locations, allLocations, snpchips, names, missing, fname))
 }
 
 argAltAD <- function(LociMap, Pop, mean, varA, varD, inbrDepr, nThreads) {
@@ -196,16 +111,24 @@ calcGenParamMulti <- function(traitList, pop, nThreads, locusTables = FALSE) {
     .Call(`_AlphaSimR_calcGenParamMulti`, traitList, pop, nThreads, locusTables)
 }
 
+newGenomeTag <- function() {
+    .Call(`_AlphaSimR_newGenomeTag`)
+}
+
+founderGenomes <- function(firstHap, nInd, ploidy, nChr) {
+    .Call(`_AlphaSimR_founderGenomes`, firstHap, nInd, ploidy, nChr)
+}
+
+genomeHaps <- function(records) {
+    .Call(`_AlphaSimR_genomeHaps`, records)
+}
+
+decodeGenomes <- function(records, ploidy, hapChunks, hapChunk, hapCol, nLoci, bytes, nThreads) {
+    .Call(`_AlphaSimR_decodeGenomes`, records, ploidy, hapChunks, hapChunk, hapCol, nLoci, bytes, nThreads)
+}
+
 getGeno <- function(geno, lociPerChr, lociLoc, nThreads) {
     .Call(`_AlphaSimR_getGeno`, geno, lociPerChr, lociLoc, nThreads)
-}
-
-getMaternalGeno <- function(geno, lociPerChr, lociLoc, nThreads) {
-    .Call(`_AlphaSimR_getMaternalGeno`, geno, lociPerChr, lociLoc, nThreads)
-}
-
-getPaternalGeno <- function(geno, lociPerChr, lociLoc, nThreads) {
-    .Call(`_AlphaSimR_getPaternalGeno`, geno, lociPerChr, lociLoc, nThreads)
 }
 
 getHaplo <- function(geno, lociPerChr, lociLoc, nThreads) {
@@ -260,20 +183,44 @@ computeIbd <- function(uid, mother, father, isFounder, recHist, hap, nChr) {
     .Call(`_AlphaSimR_computeIbd`, uid, mother, father, isFounder, recHist, hap, nChr)
 }
 
+composeGenomes <- function(recHist, mother, father, nThreads) {
+    .Call(`_AlphaSimR_composeGenomes`, recHist, mother, father, nThreads)
+}
+
+replaceGenomeCopies <- function(records, ind, block, hap) {
+    .Call(`_AlphaSimR_replaceGenomeCopies`, records, ind, block, hap)
+}
+
 createIbdMat <- function(ibd, chr, nLoci, ploidy, nThreads) {
     .Call(`_AlphaSimR_createIbdMat`, ibd, chr, nLoci, ploidy, nThreads)
 }
 
-cross <- function(motherGenoList, mother, fatherGenoList, father, femaleMap, maleMap, femaleGenLen, maleGenLen, trackRec, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads) {
-    .Call(`_AlphaSimR_cross`, motherGenoList, mother, fatherGenoList, father, femaleMap, maleMap, femaleGenLen, maleGenLen, trackRec, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads)
+sampleGapBeyondTest <- function(n, gone, shape, scale) {
+    .Call(`_AlphaSimR_sampleGapBeyondTest`, n, gone, shape, scale)
+}
+
+cross <- function(motherGenoList, mother, fatherGenoList, father, femaleMap, maleMap, femaleGenLen, maleGenLen, trackRec, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads, nGen = 1L) {
+    .Call(`_AlphaSimR_cross`, motherGenoList, mother, fatherGenoList, father, femaleMap, maleMap, femaleGenLen, maleGenLen, trackRec, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads, nGen)
+}
+
+crossHist <- function(nMother, mother, nFather, father, femaleMap, maleMap, femaleGenLen, maleGenLen, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads, nGen = 1L, trackRec = TRUE) {
+    .Call(`_AlphaSimR_crossHist`, nMother, mother, nFather, father, femaleMap, maleMap, femaleGenLen, maleGenLen, motherPloidy, fatherPloidy, v, p, motherCentromere, fatherCentromere, quadProb, nThreads, nGen, trackRec)
 }
 
 createDH2 <- function(genoList, nDH, genMap, genLen, v, p, trackRec, nThreads) {
     .Call(`_AlphaSimR_createDH2`, genoList, nDH, genMap, genLen, v, p, trackRec, nThreads)
 }
 
+createDH2Hist <- function(parPloidy, nDH, genMap, genLen, v, p, nThreads) {
+    .Call(`_AlphaSimR_createDH2Hist`, parPloidy, nDH, genMap, genLen, v, p, nThreads)
+}
+
 createReducedGenome <- function(genoList, nProgeny, genMap, genLen, v, p, trackRec, ploidy, centromere, quadProb, nThreads) {
     .Call(`_AlphaSimR_createReducedGenome`, genoList, nProgeny, genMap, genLen, v, p, trackRec, ploidy, centromere, quadProb, nThreads)
+}
+
+createReducedGenomeHist <- function(nProgeny, genMap, genLen, v, p, ploidy, centromere, quadProb, nThreads) {
+    .Call(`_AlphaSimR_createReducedGenomeHist`, nProgeny, genMap, genLen, v, p, ploidy, centromere, quadProb, nThreads)
 }
 
 #' @title Population variance
@@ -297,12 +244,12 @@ mergeGeno <- function(x, y) {
     .Call(`_AlphaSimR_mergeGeno`, x, y)
 }
 
-mergeMultGeno <- function(popList, nInd, nBin, ploidy) {
-    .Call(`_AlphaSimR_mergeMultGeno`, popList, nInd, nBin, ploidy)
+subsetGeno <- function(geno, ind) {
+    .Call(`_AlphaSimR_subsetGeno`, geno, ind)
 }
 
-mergeMultIntMat <- function(X, nRow, nCol) {
-    .Call(`_AlphaSimR_mergeMultIntMat`, X, nRow, nCol)
+mergeMultGeno <- function(popList, nInd, nBin, ploidy) {
+    .Call(`_AlphaSimR_mergeMultGeno`, popList, nInd, nBin, ploidy)
 }
 
 sampAllComb <- function(nLevel1, nLevel2, n) {
@@ -355,16 +302,20 @@ getNumThreads <- function() {
     .Call(`_AlphaSimR_getNumThreads`)
 }
 
-callFastRRBLUP_D <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads) {
-    .Call(`_AlphaSimR_callFastRRBLUP_D`, Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads)
+callFastRRBLUP <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads) {
+    .Call(`_AlphaSimR_callFastRRBLUP`, Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads)
 }
 
-callFastRRBLUP_GCA <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads) {
-    .Call(`_AlphaSimR_callFastRRBLUP_GCA`, Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads)
+callFastRRBLUP_D <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads) {
+    .Call(`_AlphaSimR_callFastRRBLUP_D`, Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads)
 }
 
-callFastRRBLUP_SCA <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads) {
-    .Call(`_AlphaSimR_callFastRRBLUP_SCA`, Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, subset, nThreads)
+callFastRRBLUP_GCA <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads) {
+    .Call(`_AlphaSimR_callFastRRBLUP_GCA`, Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads)
+}
+
+callFastRRBLUP_SCA <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads) {
+    .Call(`_AlphaSimR_callFastRRBLUP_SCA`, Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, estVarComp, startGiven, nPrecond, maxRank, remlControl, nThreads)
 }
 
 .solveMultiKernel <- function(y, X, Zlist, Klist, rrForm, maxIter, tol, side) {
@@ -402,23 +353,38 @@ callFastRRBLUP_SCA <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, 
 #' components are both below 1e-6, and a warning is given if
 #' \code{maxIter} is reached first.
 #'
-#' The multiple trait model needs every trait recorded on every record. Its
+#' In the multiple trait model, \code{y} can contain missing values. Every
+#' recorded value is then used, each trait's fixed effects are fitted to its
+#' own records, and the covariance in \code{Ve} of two traits never recorded
+#' together, which the likelihood does not depend on, is set to the value
+#' that gives \code{Ve} the largest determinant. The model's
 #' covariance matrices start with half of each trait's residual variance from
 #' the least squares fit assigned to the error and half shared equally among
 #' the random terms, with the correlation among the least squares residuals
-#' for every matrix. Five EM iterations follow, and then Newton steps in the
-#' Cholesky factors of the covariance matrices, as described for
+#' for every matrix. Each iteration takes a Newton step in the Cholesky
+#' factors of the covariance matrices, as described for
 #' \code{\link{solveRRBLUPMV}}, which keeps every matrix positive
-#' semidefinite. Iteration stops when the restricted log-likelihood changes
-#' by less than 1e-6.
+#' semidefinite. Unlike \code{\link{solveRRBLUPMV}}, it starts with no EM
+#' iterations, and an EM step is taken only when halving a Newton step does
+#' not keep the likelihood from falling. Iteration stops when the restricted
+#' log-likelihood changes by less than 1e-6.
+#'
+#' When \code{Vu} and \code{Ve} are supplied, nothing is estimated: the fixed
+#' effects and marker effects are those of the model with these variance
+#' components, and \code{maxIter} is not used.
 #'
 #' @param y a matrix with n rows and 1 column, or one column per trait for a
-#' multiple trait model
+#' multiple trait model. It can contain missing values only in a multiple
+#' trait model.
 #' @param X a matrix with n rows and x columns. Columns that are linearly
 #' dependent on the others are dropped and get a fixed effect of zero. An
 #' intercept, a column whose values are all the same, is always kept.
 #' @param Mlist a list of M matrices
 #' @param maxIter maximum number of iterations
+#' @param Vu the variance of the marker effects of each matrix in
+#' \code{Mlist}, to hold fixed rather than estimate. It is supplied together
+#' with Ve, and only for one trait.
+#' @param Ve the error variance to hold fixed; see Vu
 #'
 #' @return A list with the variance components \code{Vu} (one per matrix in
 #' \code{Mlist}) and \code{Ve}, the fixed effects \code{beta}, a list
@@ -433,6 +399,8 @@ callFastRRBLUP_SCA <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, 
 #' q by q matrix, \code{beta} has one column per trait, and each element of
 #' \code{u} has one column per trait. \code{LL} is then that of
 #' \eqn{y=vec(Y)}, with nq records and p equal to q times the rank of X.
+#' With missing values, it is that of the recorded values, and p is the sum
+#' over the traits of the rank of X on their records.
 #'
 #' @references
 #' \insertAllCited{}
@@ -447,18 +415,21 @@ callFastRRBLUP_SCA <- function(Y, x, pop, lociPerChr, lociLoc, Vu, Ve, maxIter, 
 #' ans$Vu
 #'
 #' @export
-solveRRBLUPMK <- function(y, X, Mlist, maxIter = 40L) {
-    .Call(`_AlphaSimR_solveRRBLUPMK`, y, X, Mlist, maxIter)
+solveRRBLUPMK <- function(y, X, Mlist, maxIter = 40L, Vu = NULL, Ve = NULL) {
+    .Call(`_AlphaSimR_solveRRBLUPMK`, y, X, Mlist, maxIter, Vu, Ve)
 }
 
 #' @title Solve Multikernel Model
 #'
 #' @description
-#' Solves a univariate mixed model with multiple random effects,
+#' Solves a mixed model with multiple random effects,
 #' \eqn{y = X\beta + \sum_i Z_i u_i + e}, where \eqn{u_i} has covariance
 #' \eqn{K_i V_{u_i}} and \eqn{e} has covariance \eqn{I V_e}. The variance
 #' components are estimated by average information REML
-#' \insertCite{gilmour1995Average,johnson1995Restricted}{AlphaSimR}.
+#' \insertCite{gilmour1995Average,johnson1995Restricted}{AlphaSimR}. When
+#' \code{y} has more than one column, a multiple trait model is fitted, in
+#' which each term's effects and the errors have unstructured covariance
+#' matrices among the traits.
 #'
 #' @details
 #' The model is fitted in whichever of two equivalent ways is cheaper. When
@@ -480,7 +451,14 @@ solveRRBLUPMK <- function(y, X, Mlist, maxIter = 40L) {
 #' components are both below \code{tol}, and a warning is given if
 #' \code{maxIter} is reached first.
 #'
-#' @param y a matrix with n rows and 1 column
+#' The multiple trait model is fitted as \code{\link{solveRRBLUPMK}} fits it,
+#' with \eqn{Z_i F_i} in the place of the marker matrices, and iteration stops
+#' when the restricted log-likelihood changes by less than \code{tol}. As
+#' there, \code{y} can contain missing values.
+#'
+#' @param y a matrix with n rows and 1 column, or one column per trait for a
+#' multiple trait model. It can contain missing values only in a multiple
+#' trait model.
 #' @param X a matrix with n rows and x columns. Columns that are linearly
 #' dependent on the others are dropped and get a fixed effect of zero. An
 #' intercept, a column whose values are all the same, is always kept.
@@ -496,17 +474,28 @@ solveRRBLUPMK <- function(y, X, Mlist, maxIter = 40L) {
 #' \eqn{-\frac{1}{2}[(n-p)\log(2\pi) + \log|V| + \log|X'V^{-1}X| + y'Py]},
 #' where p is the rank of X; it excludes the \eqn{\log|X'X|} term.
 #'
+#' For a multiple trait model, \code{Vu}, \code{Ve}, \code{beta}, \code{u} and
+#' \code{LL} are in the form described for \code{\link{solveRRBLUPMK}}.
+#'
 #' @references
 #' \insertAllCited{}
 #'
 #' @examples
+#' #Two kernels from two sets of markers
 #' set.seed(1)
-#' n = 50
-#' M = matrix(rnorm(n*20), n)
-#' K = tcrossprod(M)/20
-#' y = M%*%rnorm(20, sd=0.3) + rnorm(n)
+#' n = 16
+#' M1 = matrix(rnorm(n*20), n)
+#' M2 = matrix(rnorm(n*20), n)
+#' y = M1%*%rnorm(20, sd=0.3) + M2%*%rnorm(20, sd=0.3) + rnorm(n)
 #' Z = diag(n)
-#' ans = solveMKM(y, matrix(1, n, 1), list(Z, Z), list(K, diag(n)))
+#' K = list(tcrossprod(M1)/20, tcrossprod(M2)/20)
+#' ans = solveMKM(y, matrix(1, n, 1), list(Z, Z), K)
+#' ans$Vu
+#'
+#' #Two traits, the second missing on some records
+#' Y = cbind(y, 0.5*y+rnorm(n))
+#' Y[1:4,2] = NA
+#' ans = solveMKM(Y, matrix(1, n, 1), list(Z, Z), K)
 #' ans$Vu
 #'
 #' @export
@@ -529,9 +518,9 @@ solveMKM <- function(y, X, Zlist, Klist, maxIter = 40L, tol = 1e-4) {
 #' \eqn{V_e} together, following \insertCite{zhou2014Efficient;textual}{AlphaSimR}.
 #' The likelihood and its derivatives are then linear in the number of
 #' records. When there are fewer markers than records, the eigenvectors come
-#' from a thin singular value decomposition of M and the records in the null
-#' space of \eqn{MM'} are summarized, so no matrix with n rows and n columns
-#' is formed.
+#' from the eigendecomposition of \eqn{M'M} and the records in the null space
+#' of \eqn{MM'} are summarized, so no matrix with n rows and n columns is
+#' formed.
 #'
 #' Starting values come from univariate REML fits of each trait, by the method
 #' of \insertCite{lippert2011FaST;textual}{AlphaSimR}, with the correlation
@@ -545,7 +534,12 @@ solveMKM <- function(y, X, Zlist, Klist, maxIter = 40L, tol = 1e-4) {
 #' step fails to increase the likelihood. Iteration stops when the restricted
 #' log-likelihood changes by less than \code{tol}.
 #'
-#' @param Y a matrix with n rows and q columns
+#' The rotation needs every trait on every record, so when \code{Y} contains
+#' missing values the model is fitted by the method of
+#' \code{\link{solveRRBLUPMK}} instead, which takes more time and memory.
+#'
+#' @param Y a matrix with n rows and q columns, one per trait. It can contain
+#' missing values when there is more than one trait.
 #' @param X a matrix with n rows and x columns. Columns that are linearly
 #' dependent on the others are dropped and get a fixed effect of zero. An
 #' intercept, a column whose values are all the same, is always kept.
@@ -562,7 +556,9 @@ solveMKM <- function(y, X, Zlist, Klist, maxIter = 40L, tol = 1e-4) {
 #'   \item{LL}{the restricted log-likelihood
 #'     \eqn{-\frac{1}{2}[(N-p)\log(2\pi)+\log|V|+\log|X'V^{-1}X|+y'Py]} of
 #'     \eqn{y=vec(Y)}, where N is nq, p is q times the rank of X and the
-#'     \eqn{\log|X'X|} term is excluded}
+#'     \eqn{\log|X'X|} term is excluded. With missing values, N is the number
+#'     of recorded values and p the sum over the traits of the rank of X on
+#'     their records}
 #'   \item{iter}{number of iterations taken}
 #' }
 #' A warning is given if \code{maxIter} is reached without convergence.
@@ -589,9 +585,12 @@ solveRRBLUPMV <- function(Y, X, M, maxIter = 1000L, tol = 1e-6) {
 #' \insertCite{zhou2014Efficient}{AlphaSimR}. K may be singular, and Z may
 #' map several records to one level. When there are fewer levels than
 #' records, K is factored as \eqn{K=FF'} and the method works with \eqn{ZF},
-#' so no matrix with n rows and n columns is formed.
+#' so no matrix with n rows and n columns is formed. When \code{Y} contains
+#' missing values, the model is fitted by the method of
+#' \code{\link{solveMKM}} instead.
 #'
-#' @param Y a matrix with n rows and q columns
+#' @param Y a matrix with n rows and q columns, one per trait. It can contain
+#' missing values when there is more than one trait.
 #' @param X a matrix with n rows and x columns. Columns that are linearly
 #' dependent on the others are dropped and get a fixed effect of zero. An
 #' intercept, a column whose values are all the same, is always kept.
@@ -609,7 +608,9 @@ solveRRBLUPMV <- function(Y, X, M, maxIter = 1000L, tol = 1e-6) {
 #'   \item{LL}{the restricted log-likelihood
 #'     \eqn{-\frac{1}{2}[(N-p)\log(2\pi)+\log|V|+\log|X'V^{-1}X|+y'Py]} of
 #'     \eqn{y=vec(Y)}, where N is nq, p is q times the rank of X and the
-#'     \eqn{\log|X'X|} term is excluded}
+#'     \eqn{\log|X'X|} term is excluded. With missing values, N is the number
+#'     of recorded values and p the sum over the traits of the rank of X on
+#'     their records}
 #'   \item{iter}{number of iterations taken}
 #' }
 #' A warning is given if \code{maxIter} is reached without convergence.
@@ -641,7 +642,9 @@ solveMVM <- function(Y, X, Z, K, tol = 1e-6, maxIter = 1000L) {
 #' which it is zero are summarized analytically. \eqn{K} may be singular,
 #' and records may repeat levels.
 #'
-#' @param y a matrix with n rows and 1 column
+#' @param y a matrix with n rows and 1 column, for one trait, without
+#' missing values. Remove the row of a record with a missing value from every
+#' argument that has one row per record.
 #' @param X a matrix with n rows and x columns. Columns that are linearly
 #' dependent on the others are dropped and get a fixed effect of zero. An
 #' intercept, a column whose values are all the same, is always kept.
@@ -696,6 +699,10 @@ rngDiagnosticsSampleInt <- function(n, N, reps, seed) {
 
 rngDiagnosticsSamplePoisson <- function(lambda, reps, seed) {
     .Call(`_AlphaSimR_rngDiagnosticsSamplePoisson`, lambda, reps, seed)
+}
+
+rngDiagnosticsSampleGamma <- function(shape, scale, reps, seed) {
+    .Call(`_AlphaSimR_rngDiagnosticsSampleGamma`, shape, scale, reps, seed)
 }
 
 .segSitesTreeMoments <- function(n, sizes, times, tolerance) {

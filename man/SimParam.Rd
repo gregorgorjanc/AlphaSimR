@@ -3,9 +3,6 @@
 \name{SimParam}
 \alias{SimParam}
 \title{Simulation parameters}
-\arguments{
-\item{founderPop}{an object of \code{\link{MapPop-class}}}
-}
 \description{
 Container for global simulation parameters. Saving this object
 as SP will allow it to be accessed by function defaults.
@@ -28,7 +25,8 @@ The object is then changed through its methods, such as
     \code{\link[=SimParam-setSexes]{setSexes()}},
     \code{\link[=SimParam-setTrackPed]{setTrackPed()}},
     \code{\link[=SimParam-setTrackRec]{setTrackRec()}},
-    \code{\link[=SimParam-resetPed]{resetPed()}}}
+    \code{\link[=SimParam-resetPed]{resetPed()}},
+    \code{\link[=SimParam-pruneGenomes]{pruneGenomes()}}}
   \item{Adding traits}{
     \code{\link[=SimParam-addTraitA]{addTraitA()}},
     \code{\link[=SimParam-addTraitAD]{addTraitAD()}},
@@ -64,8 +62,10 @@ The object is then changed through its methods, such as
     \code{\link[=SimParam-rescaleTraits]{rescaleTraits()}}}
 }
 The methods \code{addToRec()}, \code{ibdHaplo()},
-\code{updateLastId()} and \code{addToPed()} are for use by
-AlphaSimR itself and are not documented.
+\code{updateLastId()}, \code{addToPed()}, \code{addFounderGenomes()},
+\code{addGenomes()}, \code{addEditedGenomes()}, \code{genomes()} and
+\code{decodeGeno()} are for use by AlphaSimR itself and are not
+documented.
 }
 }
 \section{Fields}{
@@ -77,7 +77,16 @@ AlphaSimR itself and are not documented.
 
 \item{\code{invalidSnp}}{list of segregating sites that aren't valid SNP}
 
-\item{\code{founderPop}}{founder population used for variance scaling}
+\item{\code{founderPop}}{reference population used for variance scaling.
+It starts as the \code{\link{MapPop-class}} the SimParam was
+created with, and new traits are scaled against it. It can be
+replaced by a \code{\link{Pop-class}} from the same simulation,
+such as the population at the end of a burn-in, and
+\code{\link[=SimParam-rescaleTraits]{rescaleTraits}} then scales
+the traits against that population. This is for advanced use: every
+existing population must then be updated with \code{\link{resetPop}},
+which clears phenotypes and EBVs, and the error variances must be
+set again with \code{\link[=SimParam-setVarE]{setVarE}}.}
 
 \item{\code{finalizePop}}{function applied to newly created populations.
 It is run as the last step of creating a new population and
@@ -90,9 +99,6 @@ The function must satisfy these four requirements:
 3) The remaining arguments are passed via \code{...}; and
 4) The return is a \code{\link{Pop-class}} object.
 See \code{\link{asCategorical}} for an example.}
-
-\item{\code{allowEmptyPop}}{if true, population arguments with nInd=0 will
-return an empty population with a warning instead of an error.}
 
 \item{\code{finalizePheno}}{function applied to newly generated phenotype values.
 It is run as the last step of generating new phenotype values and
@@ -114,6 +120,9 @@ The function must satisfy these five requirements:
 5) The return is a matrix of phenotype values that will form the new
    \code{pop@pheno}, so the function should not change column or
    row order.
+When \code{\link{setPheno}} sets only some traits, only the columns
+of those traits are taken from the return; the other traits keep
+their stored values, so they are not transformed twice.
 See \code{\link{asCategorical}} for an example.}
 
 \item{\code{v}}{the crossover interference parameter for a gamma model of
@@ -132,6 +141,39 @@ autopolyploid. (default is 0)}
 Assign \code{NULL} to reset to \code{getNumThreads()}.
 See \code{vignette("parallelization", package="AlphaSimR")}
 for setup details.}
+
+\item{\code{onShortfall}}{what the selection functions do by default when
+fewer suitable candidates are available than requested: "warning"
+(the default) warns and returns all of them, "error" stops, and
+"none" returns them silently. It applies to every function with an
+\code{onShortfall} argument: \code{\link{selectInd}},
+\code{\link{selectFam}}, \code{\link{selectWithinFam}},
+\code{\link{selectOP}}, \code{\link{selectCross}} and
+\code{\link{selectOC}}. A value given to a function's own
+\code{onShortfall} argument takes precedence.}
+
+\item{\code{onMissing}}{what to do by default with individuals that have no
+value for the trait: "error" (the default) stops, because a missing
+value usually means that phenotypes were never set; "warning" leaves
+those individuals out with a warning; and "none" leaves them out
+silently. Set it to "warning" or "none" for a simulation with a
+sex-limited trait or with cohorts that are not phenotyped. It applies
+to every function with an \code{onMissing} argument:
+\code{\link{selectInd}}, \code{\link{selectFam}},
+\code{\link{selectWithinFam}}, \code{\link{selectOP}},
+\code{\link{selectCross}}, \code{\link{RRBLUP}},
+\code{\link{RRBLUP_D}}, \code{\link{RRBLUP_GCA}},
+\code{\link{RRBLUP_SCA}}, \code{\link{pedBLUP}} and
+\code{\link{writePlink}}, which writes a missing phenotype as -9
+rather than leaving the individual out. The genomic selection models
+fitted to several traits keep an individual with at least one of them
+recorded. A value given to a function's
+own \code{onMissing} argument takes precedence. The functions without
+that argument still stop on any missing value: \code{\link{selectOC}},
+and so \code{\link{selectCross}} with \code{restrInbr=TRUE},
+\code{\link{selectPop}}, \code{\link{selectMultiPop}},
+\code{\link{usefulness}} and the deprecated models such as
+\code{\link{RRBLUP2}}.}
 
 \item{\code{traitNames}}{vector of trait names}
 
@@ -184,6 +226,9 @@ male genetic map}
 
 \item{\code{pedigree}}{pedigree matrix for all individuals}
 
+\item{\code{genoStorage}}{how populations store their genotypes, either
+"dense" or "founder"; set by \code{SimParam$new}}
+
 \item{\code{isTrackRec}}{is recombination being tracked}
 
 \item{\code{recHist}}{list of historic recombination events}
@@ -204,6 +249,31 @@ internal ID}
 \item{\code{qtlIndex}}{a list of vectors giving trait specific QTL indices
 relative to all active QTL}
 }}
+
+\section{Usage}{
+
+\preformatted{SimParam$new(
+  founderPop,
+  genoStorage = c("dense", "founder")
+)}
+}
+
+\section{Arguments}{
+
+\describe{
+  \item{\code{founderPop}}{an object of \code{\link{MapPop-class}}}
+  \item{\code{genoStorage}}{how populations store their genotypes, fixed
+    for the life of the simulation. With \code{"dense"}, the default,
+    each population holds its own genotypes. With \code{"founder"},
+    which is experimental, the SimParam holds the founders' haplotypes
+    and, for every individual, the founder haplotype segments its
+    chromosomes are made of, and a population holds only a key to each
+    of its individuals. Such a population can only be used with the
+    SimParam that created it; see
+    \code{\link[=SimParam-pruneGenomes]{pruneGenomes()}} and the
+    \href{https://gaynorr.github.io/AlphaSimR/articles/GenotypeStorage.html}{Genotype Storage article}.}
+}
+}
 
 \examples{
 #Create founder haplotypes
@@ -245,6 +315,3 @@ pop = newPop(founderPop, simParam=SP)
 meanP(pop)
 
 }
-\usage{\special{SimParam$new(
-  founderPop
-)}}

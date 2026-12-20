@@ -41,6 +41,29 @@ inline arma::mat lowerChol(const arma::mat& V){
   return L;
 }
 
+// A supplied starting value of a covariance matrix, made safe to iterate
+// from. An earlier fit can leave a term on the boundary, at zero or with a
+// singular matrix, and an iteration started exactly there may be unable to
+// move off it, so every eigenvalue below 1e-2 of the largest eigenvalue of
+// the solver's own starting value, ref, is raised to that. Both matrices are
+// on the scale the solver iterates on. The fraction is not critical: on
+// RRBLUP_D, RRBLUP_GCA and RRBLUP_SCA, for one trait and two, 1e-2, 1e-4
+// and 1e-6 gave the same numbers of REML iterations by conjugate gradient
+// and the same times, within their noise, in the direct REML, from an
+// earlier fit, from every genetic term at zero and from a start far off.
+inline arma::mat floorStart(const arma::mat& S, const arma::mat& ref){
+  arma::vec refVal = arma::eig_sym(0.5*(ref+ref.t()));
+  double fl = 1.0e-2*std::max(refVal.max(), 0.0);
+  arma::vec val;
+  arma::mat vec;
+  if(!S.is_finite() || !arma::eig_sym(val, vec, 0.5*(S+S.t()))){
+    return ref;
+  }
+  val = arma::clamp(val, fl, arma::datum::inf);
+  arma::mat out = vec*arma::diagmat(val)*vec.t();
+  return 0.5*(out+out.t());
+}
+
 // Jacobian of the elements of V = L*L' with respect to those of L, both
 // listed by rowIdx and colIdx. With E_ab the unit matrix at (a,b),
 // dV/dL_ab = E_ab*L' + L*E_ba, whose (j,k) element is
@@ -89,6 +112,59 @@ inline arma::mat gradMatrix(const arma::vec& g, arma::uword offset, arma::uword 
     G(rowIdx(p), colIdx(p)) = g(offset+p);
   }
   return G;
+}
+
+// Sets the elements of the error covariance matrix that the likelihood does
+// not depend on, the covariances of traits never recorded together, which
+// have a zero in nShared, to the values that give it the largest determinant.
+// Those make the two traits' errors independent given the errors of the other
+// traits, which for two traits is a covariance of zero. Zero itself would not
+// do for more: two traits whose errors are both strongly correlated with a
+// third's cannot be uncorrelated, and Ve would not be a covariance matrix.
+// log|Ve| is concave in these elements, and with the others fixed the best
+// value of one is the covariance the remaining traits c imply,
+// V_ac*V_cc^-1*V_cb, so they are set in turn until they settle. Returns false
+// if the result is not positive definite, with V left as it was.
+inline bool maxDetCompletion(arma::mat& V, const arma::umat& nShared){
+  const arma::uword t = V.n_rows;
+  arma::mat out = V;
+  for(int pass=0; pass<1000; ++pass){
+    double change = 0.0;
+    for(arma::uword b=0; b<t; ++b){
+      for(arma::uword a=b+1; a<t; ++a){
+        if(nShared(a,b)>0) continue;
+        double val = 0.0;
+        if(t>2){
+          std::vector<arma::uword> rest;
+          for(arma::uword c=0; c<t; ++c){
+            if( (c!=a) && (c!=b) ) rest.push_back(c);
+          }
+          arma::uvec c(rest), ub(1);
+          ub(0) = b;
+          arma::vec w;
+          if(!arma::solve(w, out.submat(c, c), out.submat(c, ub),
+                          arma::solve_opts::no_approx)){
+            return false;
+          }
+          arma::vec va = out.col(a);
+          val = arma::dot(va.elem(c), w);
+        }
+        change = std::max(change, std::abs(val-out(a,b))/
+                                    std::sqrt(out(a,a)*out(b,b)));
+        out(a,b) = val;
+        out(b,a) = val;
+      }
+    }
+    if(!(change>=1.0e-12)){
+      break;
+    }
+  }
+  arma::mat L;
+  if(!out.is_finite() || !arma::chol(L, out, "lower")){
+    return false;
+  }
+  V = out;
+  return true;
 }
 
 // The responses standardized trait by trait. The Newton steps floor the

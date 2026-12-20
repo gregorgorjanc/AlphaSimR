@@ -4,17 +4,30 @@
 \alias{SimParam-setFounderHap}
 \alias{SimParam$setFounderHap}
 \title{Set founder haplotypes}
-\arguments{
-\item{hapMap}{a list of founder haplotypes, one per individual in
-the order of their internal IDs, or named by internal ID}
-}
 \description{
 Allows for the manual setting of founder haplotypes. This functionality
 is not fully documented, because it is still experimental.
+
+It needs recombination tracking, and must be called after the founders
+have been created, such as with \code{\link{newPop}}, and before any
+other individuals are. The haplotypes replace the IBD haplotypes of
+those founders.
 }
+\section{Usage}{
+
+\preformatted{SP$setFounderHap(
+  hapMap
+)}
+}
+
+\section{Arguments}{
+
+\describe{
+  \item{\code{hapMap}}{a list of founder haplotypes, one per individual in
+    the order of their internal IDs, or named by internal ID}
+}
+}
+
 \seealso{
 \code{\link{SimParam}}, which lists every method
 }
-\usage{\special{SP$setFounderHap(
-  hapMap
-)}}

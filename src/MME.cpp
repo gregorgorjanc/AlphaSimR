@@ -6,14 +6,39 @@
 #define arma_dsyevr DSYEVR
 #endif
 
+// LAPACK's dsyevr, with Armadillo's integer type for LAPACK, that of the
+// LAPACK it links, and the hidden lengths of the three one-character
+// arguments where Armadillo passes them, as R's own declaration in
+// R_ext/Lapack.h has them
 extern "C"
-void arma_fortran(arma_dsyevr)(char* JOBZ, char* RANGE, char* UPLO, long long int* N, double* A, long long int* LDA, double* VL,
-                  double* VU, long long int* IL, long long int* IU, double* ABSTOL, long long int* M, double* W, double* Z,
-                  long long int* LDZ, long long int* ISUPPZ, double* WORK, long long int* LWORK, long long int* IWORK,
-                  long long int* LIWORK, long long int* INFO);
+void arma_fortran(arma_dsyevr)(const char* JOBZ, const char* RANGE,
+                               const char* UPLO, const arma::blas_int* N,
+                               double* A, const arma::blas_int* LDA,
+                               const double* VL, const double* VU,
+                               const arma::blas_int* IL,
+                               const arma::blas_int* IU, const double* ABSTOL,
+                               arma::blas_int* M, double* W, double* Z,
+                               const arma::blas_int* LDZ,
+                               arma::blas_int* ISUPPZ, double* WORK,
+                               const arma::blas_int* LWORK,
+                               arma::blas_int* IWORK,
+                               const arma::blas_int* LIWORK,
+                               arma::blas_int* INFO
+#if defined(ARMA_USE_FORTRAN_HIDDEN_ARGS)
+                               , arma::blas_len JOBZ_LEN,
+                               arma::blas_len RANGE_LEN,
+                               arma::blas_len UPLO_LEN
+#endif
+                               );
+#if defined(ARMA_USE_FORTRAN_HIDDEN_ARGS)
+#define ARMA_DSYEVR_LENS , 1, 1, 1
+#else
+#define ARMA_DSYEVR_LENS
+#endif
 
 #include "mme.h"
 #include "packedGv.h"
+#include <utility>
 
 // Solvers defined in mmeMultiTrait.cpp and mmeMultiKernel.cpp. The defaults
 // repeat those of the definitions, which Rcpp reads to build the R
@@ -24,19 +49,33 @@ Rcpp::List solveRRBLUPMV(const arma::mat& Y, const arma::mat& X,
                          double tol=1e-6);
 Rcpp::List solveRRBLUPMK(const arma::mat& y, const arma::mat& X,
                          const arma::field<arma::mat>& Mlist,
-                         int maxIter=40);
+                         int maxIter=40,
+                         Rcpp::Nullable<Rcpp::NumericVector> Vu=R_NilValue,
+                         Rcpp::Nullable<Rcpp::NumericVector> Ve=R_NilValue);
 Rcpp::List solveRRBLUPMKFixed(const arma::mat& y, const arma::mat& X,
                               const arma::field<arma::mat>& Mlist,
                               const arma::vec& theta);
+Rcpp::List solveRRBLUPMKStart(const arma::mat& y, const arma::mat& X,
+                              const arma::field<arma::mat>& Mlist,
+                              int maxIter,
+                              const arma::field<arma::mat>& VuStart,
+                              const arma::mat& VeStart);
 
 // The multikernel fit used by the callRRBLUP functions below. theta holds
 // supplied variance components, Vu_1..Vu_k and then Ve, which are then held
-// fixed, and is empty when they are to be estimated by REML.
+// fixed, and is empty when they are to be estimated by REML. VuStart, one
+// matrix per term with one row per trait, and VeStart hold supplied values
+// for REML to start from instead, and are empty when it uses its own.
 Rcpp::List fitRRBLUPMK(const arma::mat& y, const arma::mat& X,
                        const arma::field<arma::mat>& Mlist, int maxIter,
-                       const arma::vec& theta){
+                       const arma::vec& theta,
+                       const arma::field<arma::mat>& VuStart,
+                       const arma::mat& VeStart){
   if(theta.n_elem>0){
     return solveRRBLUPMKFixed(y, X, Mlist, theta);
+  }
+  if(VuStart.n_elem>0){
+    return solveRRBLUPMKStart(y, X, Mlist, maxIter, VuStart, VeStart);
   }
   return solveRRBLUPMK(y, X, Mlist, maxIter);
 }
@@ -118,52 +157,86 @@ private:
   bool hasTrace = true;
 };
 
-// Replacement for Armadillo's eig_sym
-// Fixes an error with decomposition of large matrices
-// If calcVec = false, eigvec is not used
-// It would be better to template this function in the future
+// Symmetric eigendecomposition, eigenvalues in ascending order. Up to
+// eigenDcRows rows it is Armadillo's eig_sym with LAPACK's divide and
+// conquer routine, dsyevd. Above that it calls dsyevr directly.
+//
+// dsyevd needs a workspace of 1+6N+2N^2 doubles, whose length LAPACK counts
+// in a 32-bit integer, as R's LAPACK and Armadillo's blas_int are here. From
+// about 32,700 rows the length overflows, and a workspace query returns one
+// far too small without reporting an error. Armadillo therefore falls back
+// to dsyev above 32,000 rows, which is safe but slow, and says so only at a
+// warning level it does not print. eigen2 was written in 2017 for the errors
+// such large matrices gave, and dsyevr asks for a workspace of only about 33N
+// doubles and 10N integers. Below the limit dsyevd is the faster routine:
+// at 8,000 rows it took 36 seconds where dsyevr took 41 on a full rank
+// matrix, and 33 seconds against about 200 when half the eigenvalues were
+// tied, as they are in a cross product of more markers than records.
+// Eigenvectors of tied eigenvalues may differ between the two by a rotation
+// within their space, which nothing the solvers compute from them depends
+// on.
+//
+// X is symmetrized first: dsyevr reads only its lower triangle, and eig_sym
+// warns about a matrix that is not symmetric, as a product such as M'*M can
+// be in its last bits. eigval and eigvec are set to the right sizes. If
+// calcVec is false, eigvec is not used. Returns zero on success and nonzero
+// otherwise, as LAPACK's info does.
+const arma::uword eigenDcRows = 32000;
+
 int eigen2(arma::vec& eigval, arma::mat& eigvec, arma::mat X,
            bool calcVec){
-  char JOBZ;
-  if(calcVec){
-    JOBZ = 'V';
-  }else{
-    JOBZ = 'N';
+  X = 0.5*(X+X.t());
+  const arma::uword n = X.n_rows;
+  if(n<=eigenDcRows){
+    bool ok = calcVec ? arma::eig_sym(eigval, eigvec, X, "dc") :
+      arma::eig_sym(eigval, X);
+    return ok ? 0 : 1;
   }
+  char JOBZ = calcVec ? 'V' : 'N';
   char RANGE = 'A';
   char UPLO = 'L';
-  long long int N = X.n_rows;
-  // A = X
-  long long int LDA = N;
+  arma::blas_int N = arma::blas_int(n);
+  arma::blas_int LDA = N;
   double VL = 0.0;
   double VU = 0.0;
-  long long int IL = 0;
-  long long int IU = 0;
+  arma::blas_int IL = 0;
+  arma::blas_int IU = 0;
   double ABSTOL = 0.0;
-  long long int M = N;
-  // W=eigval
-  // Z=eigvec
-  long long int LDZ = N;
-  arma::Col<long long int> ISUPPZ(2*M);
-  // WORK length to be determined
-  double tmpWORK;
-  long long int LWORK = -1; // To be calculated
-  // IWORK length to be determined
-  long long int tmpIWORK = 0;
-  long long int LIWORK = -1; // To be calculated
-  long long int INFO = 0;
-  // Calculate LWORK and LIWORK
-  F77_CALL(dsyevr)(&JOBZ,&RANGE,&UPLO,&N,&*X.begin(),&LDA,&VL,&VU,&IL,&IU,&ABSTOL,&M,&*eigval.begin(),
-          &*eigvec.begin(),&LDZ,&*ISUPPZ.begin(),&tmpWORK,&LWORK,&tmpIWORK,&LIWORK,&INFO);
-  LWORK = (long long int) tmpWORK;
+  arma::blas_int M = 0;
+  arma::blas_int LDZ = calcVec ? N : 1;
+  eigval.set_size(n);
+  // Without eigenvectors LAPACK does not touch Z, and eigvec is left alone
+  double zUnused = 0.0;
+  double* Z = &zUnused;
+  if(calcVec){
+    eigvec.set_size(n, n);
+    Z = eigvec.memptr();
+  }
+  arma::Col<arma::blas_int> ISUPPZ(2*n);
+  // Workspace query
+  double tmpWORK = 0.0;
+  arma::blas_int LWORK = -1;
+  arma::blas_int tmpIWORK = 0;
+  arma::blas_int LIWORK = -1;
+  arma::blas_int INFO = 0;
+  arma_fortran(arma_dsyevr)(&JOBZ, &RANGE, &UPLO, &N, X.memptr(), &LDA, &VL,
+                            &VU, &IL, &IU, &ABSTOL, &M, eigval.memptr(),
+                            Z, &LDZ, ISUPPZ.memptr(), &tmpWORK,
+                            &LWORK, &tmpIWORK, &LIWORK, &INFO
+                            ARMA_DSYEVR_LENS);
+  if(INFO!=0){
+    return int(INFO);
+  }
+  LWORK = arma::blas_int(tmpWORK);
   LIWORK = tmpIWORK;
-  // Allocate WORK and IWORK
   arma::vec WORK(LWORK);
-  arma::Col<long long int> IWORK(LIWORK);
-  // Perform decomposition
-  F77_CALL(dsyevr)(&JOBZ,&RANGE,&UPLO,&N,&*X.begin(),&LDA,&VL,&VU,&IL,&IU,&ABSTOL,&M,&*eigval.begin(),
-          &*eigvec.begin(),&LDZ,&*ISUPPZ.begin(),&*WORK.begin(),&LWORK,&*IWORK.begin(),&LIWORK,&INFO);
-  return INFO; // Return error code
+  arma::Col<arma::blas_int> IWORK(LIWORK);
+  arma_fortran(arma_dsyevr)(&JOBZ, &RANGE, &UPLO, &N, X.memptr(), &LDA, &VL,
+                            &VU, &IL, &IU, &ABSTOL, &M, eigval.memptr(),
+                            Z, &LDZ, ISUPPZ.memptr(),
+                            WORK.memptr(), &LWORK, IWORK.memptr(), &LIWORK,
+                            &INFO ARMA_DSYEVR_LENS);
+  return int(INFO);
 }
 
 // Objective function for REML using the FaST-LMM algorithm of Lippert et al.
@@ -274,6 +347,45 @@ arma::mat makeX(arma::uvec& x){
   return X;
 }
 
+// The intercept of each trait's fit, from fixed effects whose first columns
+// are the design of makeX for the levels x. With every trait on every record
+// it is the first fixed effect, the mean of the levels. A trait that is not
+// recorded in some of the levels says nothing about them, and its fit drops a
+// contrast, so that its first fixed effect is no longer a mean of anything.
+// Its intercept is then the mean over the levels it is recorded in.
+arma::rowvec fittedIntercept(const arma::mat& beta, const arma::uvec& x,
+                             const arma::mat& Y){
+  arma::rowvec mu = beta.row(0);
+  if(Y.is_finite()){
+    return mu;
+  }
+  const arma::uword nLevels = x.max();
+  for(arma::uword j=0; j<Y.n_cols; ++j){
+    std::vector<bool> seen(nLevels, false);
+    for(arma::uword i=0; i<Y.n_rows; ++i){
+      if(std::isfinite(Y(i,j))){
+        seen[x(i)-1] = true;
+      }
+    }
+    double total = 0.0, count = 0.0, last = 0.0;
+    for(arma::uword l=0; l+1<nLevels; ++l){
+      if(seen[l]){
+        total += beta(1+l,j);
+        count += 1.0;
+      }
+      last -= beta(1+l,j);
+    }
+    if(seen[nLevels-1]){
+      total += last;
+      count += 1.0;
+    }
+    if( (count>0.0) && (count<double(nLevels)) ){
+      mu(j) += total/count;
+    }
+  }
+  return mu;
+}
+
 // Produces a genotype design matrix
 // z is an indicator vector matching y to individuals in G
 // nGeno is the number of genotypes in the G matrix
@@ -310,7 +422,9 @@ arma::mat makeZ(arma::uvec& z, arma::uword nGeno){
 //' This is an independent implementation of the published method. It shares
 //' no code with the FaST-LMM software distributed by Microsoft.
 //'
-//' @param y a matrix with n rows and 1 column
+//' @param y a matrix with n rows and 1 column, for one trait, without
+//' missing values. Remove the row of a record with a missing value from every
+//' argument that has one row per record.
 //' @param X a matrix with n rows and x columns. Columns that are linearly
 //' dependent on the others are dropped and get a fixed effect of zero. An
 //' intercept, a column whose values are all the same, is always kept.
@@ -444,7 +558,7 @@ Rcpp::List solveRRBLUP(const arma::mat& y, const arma::mat& X,
   arma::vec etd = et/(s2+delta);
   arma::mat u;
   if(m<n){
-    // u is MtU*etd, the sqrt(s2) in MtU cancelling the 1/sqrt(s2) of the
+    // u is MtU*etd, the sqrt(s2) in MtU canceling the 1/sqrt(s2) of the
     // rotation. Eigenvectors of M'*M below the cutoff are given no effect:
     // the likelihood was fitted with their eigenvalues set to zero, so the
     // BLUPs are those of that same model. Along the kept ones the null
@@ -470,42 +584,25 @@ Rcpp::List solveRRBLUP(const arma::mat& y, const arma::mat& X,
                             Rcpp::Named("u")=u);
 }
 
-//' @title Solve RR-BLUP with EM
-//'
-//' @description
-//' Solves a univariate mixed model of form \eqn{y=X\beta+Mu+e} using
-//' the Expectation-Maximization algorithm.
-//'
-//' @param Y a matrix with n rows and 1 column
-//' @param X a matrix with n rows and x columns
-//' @param M a matrix with n rows and m columns
-//' @param Vu initial guess for variance of marker effects
-//' @param Ve initial guess for error variance
-//' @param tol tolerance for declaring convergence
-//' @param maxIter maximum iteration for attempting convergence
-//' @param useEM should EM algorithm be used. If false, no estimation of
-//' variance components is performed. The initial values are treated as true.
-//'
-//' @details
-//' The model is solved in one of two ways. Henderson's mixed model equations
-//' work with a square matrix of the fixed effects plus the markers. Written
-//' on the records instead, the model works with a square matrix of the
-//' records. The two give the same answer, and the cost of each is the cost of
-//' the other with the number of records and the number of markers exchanged,
-//' so the smaller of those two numbers names the cheaper method.
-//'
-//' Estimating variance components requires the trace of the marker block of
-//' the inverse coefficient matrix, which only Henderson's equations supply, so
-//' \code{useEM = TRUE} always uses the marker side however many records there
-//' are. With \code{useEM = FALSE} the choice is free and the cheaper method is
-//' taken.
-//'
-//' @export
-// [[Rcpp::export]]
+// Stops if any argument of an EM solver has a missing or infinite value, which
+// would otherwise make every result NaN without any error
+void checkFiniteEM(const std::vector<const arma::mat*>& args,
+                   const char* name){
+  for(const arma::mat* A : args){
+    if(!A->is_finite()){
+      Rcpp::stop("%s: no argument may contain missing or infinite values",
+                 name);
+    }
+  }
+}
+
+// Called by solveRRBLUP_EM in R/deprecated.R, and by the numbered models
+// [[Rcpp::export(.solveRRBLUP_EM)]]
 Rcpp::List solveRRBLUP_EM(arma::mat& Y, arma::mat& X,
                           arma::mat& M, double Vu, double Ve, 
                           double tol, int maxIter,
                           bool useEM){
+  checkFiniteEM({&Y, &X, &M}, "solveRRBLUP_EM");
   double lambda = Ve/Vu;
   double delta=0,VeN=0,VuN=0;
   int iter=0;
@@ -588,30 +685,13 @@ Rcpp::List solveRRBLUP_EM(arma::mat& Y, arma::mat& X,
                             Rcpp::Named("iter")=iter);
 }
 
-//' @title Solve RR-BLUP with EM and 2 random effects
-//'
-//' @description
-//' Solves a univariate mixed model of form \eqn{y=X\beta+M_1u_1+M_2u_2+e} using
-//' the Expectation-Maximization algorithm.
-//'
-//' @param Y a matrix with n rows and 1 column
-//' @param X a matrix with n rows and x columns
-//' @param M1 a matrix with n rows and m1 columns
-//' @param M2 a matrix with n rows and m2 columns
-//' @param Vu1 initial guess for variance of the first marker effects
-//' @param Vu2 initial guess for variance of the second marker effects
-//' @param Ve initial guess for error variance
-//' @param tol tolerance for declaring convergence
-//' @param maxIter maximum iteration for attempting convergence
-//' @param useEM should EM algorithm be used. If false, no estimation of
-//' variance components is performed. The initial values are treated as true.
-//'
-//' @export
-// [[Rcpp::export]]
+// Called by solveRRBLUP_EM2 in R/deprecated.R, and by the numbered models
+// [[Rcpp::export(.solveRRBLUP_EM2)]]
 Rcpp::List solveRRBLUP_EM2(const arma::mat& Y, const arma::mat& X,
                            const arma::mat& M1, const arma::mat& M2, 
                            double Vu1, double Vu2, double Ve, 
                            double tol, int maxIter, bool useEM){
+  checkFiniteEM({&Y, &X, &M1, &M2}, "solveRRBLUP_EM2");
   double lambda1 = Ve/Vu1;
   double lambda2 = Ve/Vu2;
   double delta1=0,delta2=0,VeN=0,Vu1N=0,Vu2N=0;
@@ -713,33 +793,14 @@ Rcpp::List solveRRBLUP_EM2(const arma::mat& Y, const arma::mat& X,
                             Rcpp::Named("iter")=iter);
 }
 
-//' @title Solve RR-BLUP with EM and 3 random effects
-//'
-//' @description
-//' Solves a univariate mixed model of form \eqn{y=X\beta+M_1u_1+M_2u_2+M_3u_3+e} using
-//' the Expectation-Maximization algorithm.
-//'
-//' @param Y a matrix with n rows and 1 column
-//' @param X a matrix with n rows and x columns
-//' @param M1 a matrix with n rows and m1 columns
-//' @param M2 a matrix with n rows and m2 columns
-//' @param M3 a matrix with n rows and m3 columns
-//' @param Vu1 initial guess for variance of the first marker effects
-//' @param Vu2 initial guess for variance of the second marker effects
-//' @param Vu3 initial guess for variance of the third marker effects
-//' @param Ve initial guess for error variance
-//' @param tol tolerance for declaring convergence
-//' @param maxIter maximum iteration for attempting convergence
-//' @param useEM should EM algorithm be used. If false, no estimation of
-//' variance components is performed. The initial values are treated as true.
-//'
-//' @export
-// [[Rcpp::export]]
+// Called by solveRRBLUP_EM3 in R/deprecated.R, and by the numbered models
+// [[Rcpp::export(.solveRRBLUP_EM3)]]
 Rcpp::List solveRRBLUP_EM3(const arma::mat& Y, const arma::mat& X,
                            const arma::mat& M1, const arma::mat& M2, 
                            const arma::mat& M3, double Vu1, double Vu2, 
                            double Vu3, double Ve, double tol, 
                            int maxIter, bool useEM){
+  checkFiniteEM({&Y, &X, &M1, &M2, &M3}, "solveRRBLUP_EM3");
   double lambda1 = Ve/Vu1;
   double lambda2 = Ve/Vu2;
   double lambda3 = Ve/Vu3;
@@ -906,15 +967,26 @@ arma::Mat<unsigned char> packChipPlanes(const PackedGeno& g, const LociPos& pos,
     for(arma::uword t0=indStart; t0<indEnd; t0+=kPackTile){
       arma::uword t1 = std::min(t0+kPackTile, indEnd);
       for(arma::uword c=0; c<nCol; ++c){
-        arma::uword jEnd = std::min(8*c+8, nLoci);
+        arma::uword nb = std::min(8*c+8, nLoci)-8*c;
         unsigned char* col = planes.colptr(c);
+        // The column's markers' positions are copied out once, so that the
+        // record loop below does not look them up for every bit
+        const unsigned char* base[8];
+        arma::uword indStride[8], hapStride[8];
+        unsigned int bit[8];
+        for(arma::uword k=0; k<nb; ++k){
+          arma::uword j = 8*c+k;
+          base[k] = pos.base[j];
+          indStride[k] = pos.indStride[j];
+          hapStride[k] = pos.hapStride[j];
+          bit[k] = (unsigned int) pos.bit[j];
+        }
         for(arma::uword i=t0; i<t1; ++i){
           for(arma::uword h=0; h<ploidy; ++h){
             unsigned int b = 0;
-            for(arma::uword j=8*c; j<jEnd; ++j){
-              const unsigned char* p = pos.base[j]+pos.indStride(j)*i+
-                pos.hapStride(j)*h;
-              b |= ((unsigned int) ((*p>>pos.bit(j)) & 1u))<<(j-8*c);
+            for(arma::uword k=0; k<nb; ++k){
+              const unsigned char* p = base[k]+indStride[k]*i+hapStride[k]*h;
+              b |= ((unsigned int) ((*p>>bit[k]) & 1u))<<k;
             }
             col[i*ploidy+h] = (unsigned char) b;
           }
@@ -925,976 +997,124 @@ arma::Mat<unsigned char> packChipPlanes(const PackedGeno& g, const LociPos& pos,
   return planes;
 }
 
-// Applies the centered genotype matrix to a vector, t = Mc*p, from the
-// packed copy of the genotypes.
+// The records the deflation of the preconditioner is estimated from, nSub of
+// them evenly spaced through the nInd records, so that the deflation of the
+// conjugate gradient route of the RR-BLUP models, mkDeflation in
+// mmeFastMK.cpp, draws no random numbers.
+arma::uvec deflationSubset(arma::uword nInd, arma::uword nSub){
+  arma::uvec sub(nSub);
+  for(arma::uword i=0; i<nSub; ++i){
+    sub(i) = ((2*i+1)*nInd)/(2*nSub);
+  }
+  return sub;
+}
+
+// Applies the deflation of the preconditioner, v += W*(shrink%(W'*v)).
 //
-// The additive coding of a dosage x at ploidy P is (2/P)*x-1, which is a sum
-// over haplotypes of 2/P per allele carried, less one. Centering takes Mmean
-// off as well, so Mc*p is the sum of (2/P)*p_j over the alleles an individual
-// carries, less the constant sum of (1+Mmean_j)*p_j, which is passed in as
-// offset. Each half of a column covers four markers, and a table over the
-// sixteen bit patterns of those four markers turns one haplotype's half byte
-// into its contribution with one lookup, as gvByTable does for genetic
-// values. The tables cost one addition per entry and are rebuilt for every
-// product.
-//
-// The work is split over blocks of records. A block owns its own part of t
-// and every record sums the columns in order, so nothing is accumulated
-// across threads and the result does not depend on how many threads are
-// used.
-void multMc(arma::vec& t, const arma::Mat<unsigned char>& planes,
-            arma::uword ploidy, const arma::vec& offset,
-            const arma::vec& p, arma::mat& tabs, int nThreads){
-  arma::uword nRow = planes.n_rows;
-  arma::uword nInd = nRow/ploidy;
-  arma::uword nCol = planes.n_cols;
-  arma::uword nLoci = p.n_elem;
-  double alleleScale = 2.0/double(ploidy);
-  const double* pPtr = p.memptr();
-  double shift = 0.0;
-  for(arma::uword j=0; j<nLoci; ++j){
-    shift += offset(j)*pPtr[j];
-  }
-  // Each table entry is the entry with its lowest set bit cleared plus that
-  // bit's value. The low half byte's table is rows 0 to 15 of a column and
-  // the high half byte's is rows 16 to 31.
-  for(arma::uword c=0; c<nCol; ++c){
-    double v[8];
-    for(arma::uword b=0; b<8; ++b){
-      arma::uword j = 8*c+b;
-      v[b] = (j<nLoci) ? alleleScale*pPtr[j] : 0.0;
-    }
-    double* tab = tabs.colptr(c);
-    for(arma::uword half=0; half<2; ++half){
-      double* tb = tab+16*half;
-      const double* vb = v+4*half;
-      tb[0] = 0.0;
-      for(unsigned int q=1; q<16; ++q){
-        unsigned int low = q & (0u-q);
-        unsigned int bit = (low==1u) ? 0 : ((low==2u) ? 1 : ((low==4u) ? 2 : 3));
-        tb[q] = tb[q & (q-1u)]+vb[bit];
-      }
-    }
-  }
-  double* tPtr = t.memptr();
-  arma::uword nBlocks = countBlocks(nInd);
-  if(nBlocks < static_cast<arma::uword>(nThreads)){
-    nThreads = static_cast<int>(nBlocks);
-  }
+// The products with W are written out rather than sent to BLAS. The
+// conjugate gradient iteration alternates them with the products with the
+// genotypes, which run on OpenMP threads, and BLAS threads left spinning
+// after a call slowed those products down. W'*v is one dot product per
+// column of W, each taken over every marker in order, and W*c is split over
+// blocks of markers, each of which adds the columns of W in order, so neither
+// result depends on the number of threads.
+void applyDeflation(arma::vec& v, const arma::mat& W, const arma::vec& shrink,
+                    int nThreads){
+  arma::uword nLoci = W.n_rows;
+  arma::uword k = W.n_cols;
+  arma::vec c(k);
+  const double* vPtr = v.memptr();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nThreads)
 #endif
-  for(arma::uword block=0; block<nBlocks; ++block){
-    arma::uword indStart = blockStart(nInd, nBlocks, block);
-    arma::uword indEnd = blockStart(nInd, nBlocks, block+1);
-    for(arma::uword i=indStart; i<indEnd; ++i){
-      tPtr[i] = -shift;
+  for(arma::uword j=0; j<k; ++j){
+    const double* Wcol = W.colptr(j);
+    double sum = 0.0;
+    for(arma::uword i=0; i<nLoci; ++i){
+      sum += Wcol[i]*vPtr[i];
     }
-    for(arma::uword c=0; c<nCol; ++c){
-      const unsigned char* col = planes.colptr(c);
-      const double* tab = tabs.colptr(c);
-      if(ploidy==2){
-        // The common case is written out so that it has no haplotype loop
-        for(arma::uword i=indStart; i<indEnd; ++i){
-          unsigned int b0 = col[2*i], b1 = col[2*i+1];
-          tPtr[i] += (tab[b0 & 15u]+tab[16+(b0>>4)])+
-            (tab[b1 & 15u]+tab[16+(b1>>4)]);
-        }
-      }else{
-        for(arma::uword i=indStart; i<indEnd; ++i){
-          double s = 0.0;
-          for(arma::uword h=0; h<ploidy; ++h){
-            unsigned int b = col[i*ploidy+h];
-            s += tab[b & 15u]+tab[16+(b>>4)];
-          }
-          tPtr[i] += s;
-        }
+    c(j) = sum*shrink(j);
+  }
+  arma::uword nBlocks = countBlocks(nLoci);
+  int blockThreads = nThreads;
+  if(nBlocks < static_cast<arma::uword>(blockThreads)){
+    blockThreads = static_cast<int>(nBlocks);
+  }
+  double* outPtr = v.memptr();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(blockThreads)
+#endif
+  for(arma::uword block=0; block<nBlocks; ++block){
+    arma::uword start = blockStart(nLoci, nBlocks, block);
+    arma::uword stop = blockStart(nLoci, nBlocks, block+1);
+    for(arma::uword j=0; j<k; ++j){
+      const double* Wcol = W.colptr(j);
+      double cj = c(j);
+      for(arma::uword i=start; i<stop; ++i){
+        outPtr[i] += Wcol[i]*cj;
       }
     }
   }
 }
 
-// Applies the transpose of the centered genotype matrix, w = Mc'*t, from the
-// packed copy of the genotypes.
-//
-// For each half of a column, the values of t are added into sixteen bins
-// chosen by each haplotype's bit pattern, and a marker's sum is then the sum
-// of the eight bins whose pattern has its bit set. Records alternate between
-// two sets of bins, and in a diploid so do the two haplotypes, so that
-// consecutive additions rarely wait on the same bin. The sets are merged in a
-// fixed order. The coding and centering are applied as in multMc.
-//
-// Split over blocks of columns. A block works out its own entries of w from
-// its own columns, so again nothing is accumulated across threads.
-void multMcT(arma::vec& w, const arma::Mat<unsigned char>& planes,
-             arma::uword ploidy, const arma::vec& offset,
-             const arma::vec& t, int nThreads){
-  arma::uword nRow = planes.n_rows;
-  arma::uword nInd = nRow/ploidy;
-  arma::uword nCol = planes.n_cols;
-  arma::uword nLoci = w.n_elem;
-  double alleleScale = 2.0/double(ploidy);
-  const double* tPtr = t.memptr();
-  double tSum = 0.0;
-  for(arma::uword i=0; i<nInd; ++i){
-    tSum += tPtr[i];
-  }
-  double* wPtr = w.memptr();
-  arma::uword nBlocks = countBlocks(nCol);
-  if(nBlocks < static_cast<arma::uword>(nThreads)){
-    nThreads = static_cast<int>(nBlocks);
-  }
+// applyDeflation for several vectors that share W, each with its own shrink
+// factors: V.col(i) holds marker i's value of every vector, one row per
+// vector, and S.col(s) the shrink factors of vector s. W is read once for
+// all of them rather than once for each, which matters because W can be far
+// larger than the vectors. Every vector's sums are taken in the same order
+// as applyDeflation takes them, so each gets exactly the result it would get
+// on its own.
+void applyDeflationMulti(arma::mat& V, const arma::mat& W, const arma::mat& S,
+                         int nThreads){
+  const arma::uword nS = V.n_rows;
+  const arma::uword nLoci = W.n_rows;
+  const arma::uword k = W.n_cols;
+  arma::mat C(nS, k);
+  const double* vPtr = V.memptr();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nThreads)
 #endif
-  for(arma::uword block=0; block<nBlocks; ++block){
-    arma::uword colStart = blockStart(nCol, nBlocks, block);
-    arma::uword colEnd = blockStart(nCol, nBlocks, block+1);
-    // Four sets of 32 bins: the low half byte's bins, then the high's
-    double bins[4][32];
-    for(arma::uword c=colStart; c<colEnd; ++c){
-      const unsigned char* col = planes.colptr(c);
-      for(arma::uword s=0; s<4; ++s){
-        for(arma::uword q=0; q<32; ++q){
-          bins[s][q] = 0.0;
-        }
+  for(arma::uword j=0; j<k; ++j){
+    const double* Wcol = W.colptr(j);
+    double* cj = C.colptr(j);
+    for(arma::uword s=0; s<nS; ++s){
+      cj[s] = 0.0;
+    }
+    for(arma::uword i=0; i<nLoci; ++i){
+      double w = Wcol[i];
+      const double* vi = vPtr+i*nS;
+      for(arma::uword s=0; s<nS; ++s){
+        cj[s] += w*vi[s];
       }
-      if(ploidy==2){
-        arma::uword i = 0;
-        for(; i+1<nInd; i+=2){
-          double t0 = tPtr[i], t1 = tPtr[i+1];
-          unsigned int a0 = col[2*i], a1 = col[2*i+1];
-          unsigned int b0 = col[2*i+2], b1 = col[2*i+3];
-          bins[0][a0 & 15u] += t0;
-          bins[0][16+(a0>>4)] += t0;
-          bins[1][a1 & 15u] += t0;
-          bins[1][16+(a1>>4)] += t0;
-          bins[2][b0 & 15u] += t1;
-          bins[2][16+(b0>>4)] += t1;
-          bins[3][b1 & 15u] += t1;
-          bins[3][16+(b1>>4)] += t1;
-        }
-        if(i<nInd){
-          double t0 = tPtr[i];
-          unsigned int a0 = col[2*i], a1 = col[2*i+1];
-          bins[0][a0 & 15u] += t0;
-          bins[0][16+(a0>>4)] += t0;
-          bins[1][a1 & 15u] += t0;
-          bins[1][16+(a1>>4)] += t0;
-        }
-      }else{
-        for(arma::uword i=0; i<nInd; ++i){
-          double ti = tPtr[i];
-          double* bi = bins[2*(i & 1u)];
-          for(arma::uword h=0; h<ploidy; ++h){
-            unsigned int b = col[i*ploidy+h];
-            bi[b & 15u] += ti;
-            bi[16+(b>>4)] += ti;
-          }
-        }
-      }
-      double merged[32];
-      for(arma::uword q=0; q<32; ++q){
-        merged[q] = (bins[0][q]+bins[1][q])+(bins[2][q]+bins[3][q]);
-      }
-      for(arma::uword b=0; b<8; ++b){
-        arma::uword j = 8*c+b;
-        if(j>=nLoci){
-          break;
-        }
-        const double* mb = merged+16*(b/4);
-        unsigned int bit = 1u<<(b%4);
-        double sum = 0.0;
-        for(unsigned int q=1; q<16; ++q){
-          if(q & bit){
-            sum += mb[q];
-          }
-        }
-        wPtr[j] = alleleScale*sum-offset(j)*tSum;
-      }
+    }
+    for(arma::uword s=0; s<nS; ++s){
+      cj[s] *= S(j,s);
     }
   }
-}
-
-// Builds the genotype cross product K = Msub*Msub' for a subset of records.
-//
-// The genotypes are read a panel of markers at a time and turned into dosages
-// as they are read, so the only doubles held are one panel, whatever the
-// number of markers. Armadillo sends the rank update to syrk.
-arma::mat gramFromGeno(const arma::Mat<unsigned char>& M,
-                       const arma::uvec& subset,
-                       const double* xaPtr){
-  arma::uword nSub = subset.n_elem;
-  arma::uword nLoci = M.n_cols;
-  const arma::uword panelWidth = 256;
-  arma::mat K(nSub,nSub,arma::fill::zeros);
-  for(arma::uword start=0; start<nLoci; start+=panelWidth){
-    arma::uword stop = start+panelWidth;
-    if(stop>nLoci){
-      stop = nLoci;
-    }
-    arma::mat panel(nSub,stop-start);
-    for(arma::uword j=start; j<stop; ++j){
-      const unsigned char* Mcol = M.colptr(j);
-      double* panelCol = panel.colptr(j-start);
-      for(arma::uword i=0; i<nSub; ++i){
-        panelCol[i] = xaPtr[Mcol[subset(i)]];
-      }
-    }
-    K += panel*panel.t();
+  arma::uword nBlocks = countBlocks(nLoci);
+  int blockThreads = nThreads;
+  if(nBlocks < static_cast<arma::uword>(blockThreads)){
+    blockThreads = static_cast<int>(nBlocks);
   }
-  return K;
-}
-
-// Estimates the variance components by REML from a genotype cross product,
-// using the same FaST-LMM machinery as solveRRBLUP. Only the variance
-// components are worked out here; the marker effects are solved for
-// afterward, on the full data set.
-//
-// The genotypes do not need centering first. The restricted likelihood depends
-// on them only through S*M*M'*S for the projector S, and S*M is the same
-// whether or not the columns of M have had their means taken off, so long as
-// X holds an intercept, which makeX guarantees.
-void remlFromGram(double& Vu, double& Ve, const arma::vec& yv,
-                  const arma::mat& X, arma::mat& K){
-  arma::uword n = yv.n_elem;
-  arma::uword q = X.n_cols;
-  double df = double(n)-double(q);
-  arma::vec eigval(n);
-  arma::mat U(n,n);
-  eigen2(eigval, U, K);
-  K.reset();
-  eigval.elem(find(eigval<=rankCutoff(eigval.max(), n))).zeros();
-  // A least squares fit is taken off y, which leaves REML unchanged and
-  // keeps a large mean from swamping the sums of squares
-  arma::mat b0;
-  arma::vec yt = U.t()*removeLeastSquares(X, yv, b0).col(0);
-  arma::mat Xt = U.t()*X;
-  U.reset();
-  // K spans all of R^n, so there is no null space to summarize
-  double yy0 = 0.0;
-  arma::vec Xy0(q,arma::fill::zeros);
-  arma::mat XX0(q,q,arma::fill::zeros);
-  double nNull = 0.0;
-  Rcpp::List args = Rcpp::List::create(Rcpp::Named("df")=df,
-                                       Rcpp::Named("yt")=yt,
-                                       Rcpp::Named("Xt")=Xt,
-                                       Rcpp::Named("s2")=eigval,
-                                       Rcpp::Named("yy0")=yy0,
-                                       Rcpp::Named("Xy0")=Xy0,
-                                       Rcpp::Named("XX0")=XX0,
-                                       Rcpp::Named("nNull")=nNull);
-  double delta = fastLMMDelta(args);
-  FastLMMFit fit = fastLMMFit(delta, yt, Xt, eigval, yy0, Xy0, XX0, nNull);
-  if(!fit.ok){
-    Rcpp::stop("RRBLUP fastMode: could not estimate the variance components");
-  }
-  Vu = fit.r/df;
-  Ve = delta*Vu;
-}
-
-// Called by RRBLUP with fastMode TRUE
-// Solves the mixed model equations of an RR-BLUP model by preconditioned
-// conjugate gradient, iterating on the genotypes rather than on a stored
-// coefficient matrix. See Stranden and Lidauer (1999),
-// doi:10.3168/jds.S0022-0302(99)75535-9.
-// x is an indicator vector for the fixed effect levels, as in callRRBLUP
-// [[Rcpp::export]]
-Rcpp::List callFastRRBLUP(arma::vec y, arma::uvec x,
-                          const Rcpp::S4& pop,
-                          arma::Col<int>& lociPerChr, arma::uvec lociLoc,
-                          double Vu, double Ve, arma::uword maxIter,
-                          bool estVarComp, arma::uvec subset, int nThreads){
-  // The marker dosages are decoded straight from the population's packed
-  // genotypes. Taking the genotypes as an arma::field would first copy every
-  // chromosome, including all the loci that are not markers.
-  PackedGeno g(pop);
-  LociPos pos = findLoci(g, lociPerChr, lociLoc);
-  DosageTiles tiles(g, pos);
-  arma::uword ploidy = g.ploidy;
-  arma::uword nInd = g.nInd;
-  arma::uword nLoci = pos.base.size();
-  arma::Mat<unsigned char> M(nInd,nLoci);
-  {
-    // A block of individuals is written as a tile whose stride is the
-    // column length of M, so decode fills its rows of M in place
-    arma::uword nBlocks = countBlocks(nInd);
-    int decodeThreads = nThreads;
-    if(nBlocks < static_cast<arma::uword>(decodeThreads)){
-      decodeThreads = static_cast<int>(nBlocks);
-    }
+  double* outPtr = V.memptr();
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(decodeThreads)
-#endif
-    for(arma::uword block=0; block<nBlocks; ++block){
-      arma::uword indStart = blockStart(nInd, nBlocks, block);
-      arma::uword indEnd = blockStart(nInd, nBlocks, block+1);
-      tiles.decode(indStart, indEnd-indStart, nInd, M.memptr()+indStart);
-    }
-  }
-  double dP = double(ploidy);
-  // Sum to zero design matrix with an intercept, matching callRRBLUP.
-  // A single fixed effect level gives a single column of ones.
-  arma::mat Xfix = makeX(x);
-  arma::uword q = Xfix.n_cols;
-  
-  // Genotypes are turned into dosages by a lookup as they are read, so the
-  // value of each of the ploidy+1 genotypes is worked out once here
-  arma::vec xa(ploidy+1);
-  for(arma::uword i=0; i<xa.n_elem; ++i){
-    xa(i) = (double(i)-dP/2.0)*(2.0/dP);
-  }
-  const double* xaPtr = xa.memptr();
-  
-  // The fixed effects are absorbed. Writing S for I-X*(X'X)^-1*X', the
-  // equations reduce to (Mc'*S*Mc+lambda*I)*u = Mc'*S*y, and the fixed
-  // effects follow from beta = (X'X)^-1*X'*(y-Mc*u) once u is known.
-  arma::mat XtXi = inv_sympd(Xfix.t()*Xfix);
-  arma::vec Sy = y-Xfix*(XtXi*(Xfix.t()*y));
-  arma::rowvec Xsum = sum(Xfix,0); // X'*1
-  
-  // Variance components, when they have not been supplied.
-  //
-  // These are worked out by REML on a subset of the records, because the
-  // decomposition REML needs costs the square of the number of records in
-  // memory and their cube in time, neither of which this function can afford
-  // on a full data set. Variance components are nuisance parameters here and
-  // are estimated far more precisely than a breeding program needs, so a few
-  // thousand records give values good enough to shrink with. The marker
-  // effects are always solved for on every record.
-  //
-  // Whichever of the two cross products is smaller is the one decomposed. If
-  // there are fewer markers than sampled records, solveRRBLUP is given the
-  // sampled genotypes and takes the marker by marker route itself. Otherwise
-  // the record by record cross product is built a panel at a time.
-  if(estVarComp){
-    subset -= 1; // R to C++
-    arma::uword nSub = subset.n_elem;
-    arma::vec ySub = y.elem(subset);
-    arma::mat XSub = Xfix.rows(subset);
-    if(nLoci<nSub){
-      arma::mat MSub(nSub,nLoci);
-      for(arma::uword j=0; j<nLoci; ++j){
-        const unsigned char* Mcol = M.colptr(j);
-        double* MSubCol = MSub.colptr(j);
-        for(arma::uword i=0; i<nSub; ++i){
-          MSubCol[i] = xaPtr[Mcol[subset(i)]];
-        }
-      }
-      Rcpp::List varComp = solveRRBLUP(ySub, XSub, MSub);
-      Vu = varComp["Vu"];
-      Ve = varComp["Ve"];
-    }else{
-      arma::mat K = gramFromGeno(M, subset, xaPtr);
-      remlFromGram(Vu, Ve, ySub, XSub, K);
-    }
-    if(!(Vu>0.0)){
-      Rcpp::stop("RRBLUP fastMode: estimated marker variance is not positive");
-    }
-  }
-  double lambda = Ve/Vu;
-  
-  // One pass over the genotypes gives the column means, the right hand side
-  // and the diagonal of the coefficient matrix, which is what the iteration
-  // is preconditioned with. Everything is accumulated into scalars, so no
-  // column of dosages is ever formed and the pass splits over loci without
-  // needing memory per thread.
-  arma::rowvec Mmean(nLoci);
-  arma::vec r(nLoci), precond(nLoci);
-  double SySum = accu(Sy);
-  const double* SyPtr = Sy.memptr();
-  const double* XfixPtr = Xfix.memptr();
-  {
-    arma::uword nBlocks = countBlocks(nLoci);
-    int setupThreads = nThreads;
-    if(nBlocks < static_cast<arma::uword>(setupThreads)){
-      setupThreads = static_cast<int>(nBlocks);
-    }
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(setupThreads)
-#endif
-    for(arma::uword block=0; block<nBlocks; ++block){
-      arma::uword lociStart = blockStart(nLoci, nBlocks, block);
-      arma::uword lociEnd = blockStart(nLoci, nBlocks, block+1);
-      arma::vec XtM(q);
-      for(arma::uword j=lociStart; j<lociEnd; ++j){
-        const unsigned char* Mcol = M.colptr(j);
-        double s1 = 0.0, s2 = 0.0, sSy = 0.0;
-        XtM.zeros();
-        for(arma::uword i=0; i<nInd; ++i){
-          double value = xaPtr[Mcol[i]];
-          s1 += value;
-          s2 += value*value;
-          sSy += value*SyPtr[i];
-          for(arma::uword k=0; k<q; ++k){
-            XtM(k) += XfixPtr[i+k*nInd]*value;
-          }
-        }
-        double mean = s1/double(nInd);
-        Mmean(j) = mean;
-        r(j) = sSy-mean*SySum;
-        // Centering the column shifts X'*Mc and takes n*mean^2 off Mc'*Mc
-        for(arma::uword k=0; k<q; ++k){
-          XtM(k) -= mean*Xsum(k);
-        }
-        double diagonal = s2-s1*mean-
-          as_scalar(XtM.t()*XtXi*XtM)+lambda;
-        if(diagonal<lambda){
-          // Rounding only, the true value cannot be below lambda
-          diagonal = lambda;
-        }
-        precond(j) = diagonal;
-      }
-    }
-  }
-  
-  // The dosages have done their job. The iteration works from a copy of the
-  // markers packed to one bit per allele, built only once M has been freed,
-  // so the most memory held at once is still M's.
-  M.reset();
-  arma::Mat<unsigned char> planes = packChipPlanes(g, pos, nThreads);
-  arma::vec offset = 1.0+Mmean.t();
-  arma::mat tabs(32,planes.n_cols);
-
-  // Preconditioned conjugate gradient. Every iteration is one product with
-  // the coefficient matrix, taken as Mc'*(S*(Mc*p))+lambda*p, so the matrix
-  // itself is never formed. The vectors below are the only working memory
-  // the solver needs.
-  arma::vec u(nLoci,arma::fill::zeros);
-  arma::vec z = r/precond;
-  arma::vec pDir = z;
-  arma::vec Ap(nLoci);
-  arma::vec t(nInd);
-  double rNorm0 = norm(r,2);
-  double rz = dot(r,z);
-  bool converged = (rNorm0<=0.0);
-  for(arma::uword iter=0; (iter<maxIter)&&(!converged); ++iter){
-    multMc(t, planes, ploidy, offset, pDir, tabs, nThreads);
-    t -= Xfix*(XtXi*(Xfix.t()*t)); // S*t
-    multMcT(Ap, planes, ploidy, offset, t, nThreads);
-    Ap += lambda*pDir;
-    double pAp = dot(pDir,Ap);
-    if(pAp<=0.0){
-      // The matrix is positive definite, so this is rounding once there is
-      // nothing left to solve for
-      converged = true;
-      break;
-    }
-    double step = rz/pAp;
-    u += step*pDir;
-    r -= step*Ap;
-    if(norm(r,2)<=1.0e-8*rNorm0){
-      converged = true;
-      break;
-    }
-    z = r/precond;
-    double rzNew = dot(r,z);
-    pDir = z+(rzNew/rz)*pDir;
-    rz = rzNew;
-  }
-  if(!converged){
-    Rf_warning("callFastRRBLUP: reached maxIter without converging");
-  }
-  
-  // Fixed effects, recovered from the solution. They are found against the
-  // centered genotypes, while the genetic values are predicted from the
-  // uncentered ones, so the intercept takes off Mmean*u.
-  multMc(t, planes, ploidy, offset, u, tabs, nThreads);
-  arma::vec beta = XtXi*(Xfix.t()*(y-t));
-  double shift = as_scalar(Mmean*u);
-  
-  return Rcpp::List::create(Rcpp::Named("alpha")=u,
-                            Rcpp::Named("beta")=-shift,
-                            Rcpp::Named("mu")=beta(0)-shift,
-                            Rcpp::Named("Vu")=Vu,
-                            Rcpp::Named("Ve")=Ve);
-}
-
-// The marker dosages of a chip, one byte per marker, decoded straight from the
-// population's packed genotypes. A block of individuals is written as a tile
-// whose stride is the column length of M, so decode fills its rows of M in
-// place.
-arma::Mat<unsigned char> decodeChipDosage(const PackedGeno& g,
-                                          const LociPos& pos, int nThreads){
-  DosageTiles tiles(g, pos);
-  arma::uword nInd = g.nInd;
-  arma::uword nLoci = pos.base.size();
-  arma::Mat<unsigned char> M(nInd,nLoci);
-  arma::uword nBlocks = countBlocks(nInd);
-  if(nBlocks < static_cast<arma::uword>(nThreads)){
-    nThreads = static_cast<int>(nBlocks);
-  }
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nThreads)
+#pragma omp parallel for schedule(static) num_threads(blockThreads)
 #endif
   for(arma::uword block=0; block<nBlocks; ++block){
-    arma::uword indStart = blockStart(nInd, nBlocks, block);
-    arma::uword indEnd = blockStart(nInd, nBlocks, block+1);
-    tiles.decode(indStart, indEnd-indStart, nInd, M.memptr()+indStart);
-  }
-  return M;
-}
-
-// Applies the centered genotype matrix to several vectors at once,
-// Tt = (Mc*Pt')', from the packed copy of the genotypes.
-//
-// This is multMc with one column of Pt per marker and one row per trait. The
-// tables hold every trait's contribution for each bit pattern side by side,
-// so the half byte of a haplotype is read and looked up once for all of the
-// traits, and an individual's results are contiguous in Tt. The traits share
-// the reads of the genotypes, but with the markers packed those reads are
-// cheap, and the additions, which grow with the number of traits, take most
-// of the time. A product for several traits therefore costs about as much as
-// one product per trait.
-//
-// The work is split over blocks of records. A block owns its own columns of
-// Tt and every record sums the columns of the genotypes in order, so the
-// result does not depend on the number of threads.
-void multMcBlock(arma::mat& Tt, const arma::Mat<unsigned char>& planes,
-                 arma::uword ploidy, const arma::vec& offset,
-                 const arma::mat& Pt, arma::mat& tabs, int nThreads){
-  arma::uword nT = Pt.n_rows;
-  arma::uword nLoci = Pt.n_cols;
-  arma::uword nRow = planes.n_rows;
-  arma::uword nInd = nRow/ploidy;
-  arma::uword nCol = planes.n_cols;
-  double alleleScale = 2.0/double(ploidy);
-  arma::vec shift(nT, arma::fill::zeros);
-  for(arma::uword j=0; j<nLoci; ++j){
-    for(arma::uword k=0; k<nT; ++k){
-      shift(k) += offset(j)*Pt(k,j);
-    }
-  }
-  // As in multMc, each table entry is the entry with its lowest set bit
-  // cleared plus that bit's value, here for every trait at once. Entry q of
-  // the low half byte's table starts at q*nT and of the high one's at
-  // (16+q)*nT.
-  std::vector<double> v(8*nT);
-  for(arma::uword c=0; c<nCol; ++c){
-    for(arma::uword b=0; b<8; ++b){
-      arma::uword j = 8*c+b;
-      for(arma::uword k=0; k<nT; ++k){
-        v[b*nT+k] = (j<nLoci) ? alleleScale*Pt(k,j) : 0.0;
-      }
-    }
-    double* tab = tabs.colptr(c);
-    for(arma::uword half=0; half<2; ++half){
-      double* tb = tab+16*half*nT;
-      const double* vb = v.data()+4*half*nT;
-      for(arma::uword k=0; k<nT; ++k){
-        tb[k] = 0.0;
-      }
-      for(unsigned int q=1; q<16; ++q){
-        unsigned int low = q & (0u-q);
-        unsigned int bit = (low==1u) ? 0 : ((low==2u) ? 1 : ((low==4u) ? 2 : 3));
-        const double* prev = tb+(q & (q-1u))*nT;
-        const double* add = vb+bit*nT;
-        double* out = tb+q*nT;
-        for(arma::uword k=0; k<nT; ++k){
-          out[k] = prev[k]+add[k];
+    arma::uword start = blockStart(nLoci, nBlocks, block);
+    arma::uword stop = blockStart(nLoci, nBlocks, block+1);
+    for(arma::uword j=0; j<k; ++j){
+      const double* Wcol = W.colptr(j);
+      const double* cj = C.colptr(j);
+      for(arma::uword i=start; i<stop; ++i){
+        double w = Wcol[i];
+        double* oi = outPtr+i*nS;
+        for(arma::uword s=0; s<nS; ++s){
+          oi[s] += w*cj[s];
         }
       }
     }
   }
-  arma::uword nBlocks = countBlocks(nInd);
-  if(nBlocks < static_cast<arma::uword>(nThreads)){
-    nThreads = static_cast<int>(nBlocks);
-  }
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nThreads)
-#endif
-  for(arma::uword block=0; block<nBlocks; ++block){
-    arma::uword indStart = blockStart(nInd, nBlocks, block);
-    arma::uword indEnd = blockStart(nInd, nBlocks, block+1);
-    for(arma::uword i=indStart; i<indEnd; ++i){
-      double* ti = Tt.colptr(i);
-      for(arma::uword k=0; k<nT; ++k){
-        ti[k] = -shift(k);
-      }
-    }
-    for(arma::uword c=0; c<nCol; ++c){
-      const unsigned char* col = planes.colptr(c);
-      const double* tab = tabs.colptr(c);
-      for(arma::uword i=indStart; i<indEnd; ++i){
-        double* ti = Tt.colptr(i);
-        for(arma::uword h=0; h<ploidy; ++h){
-          unsigned int b = col[i*ploidy+h];
-          const double* lo = tab+(b & 15u)*nT;
-          const double* hi = tab+(16+(b>>4))*nT;
-          for(arma::uword k=0; k<nT; ++k){
-            ti[k] += lo[k]+hi[k];
-          }
-        }
-      }
-    }
-  }
-}
-
-// Applies the transpose of the centered genotype matrix to several vectors at
-// once, Wt = (Mc'*Tt')', from the packed copy of the genotypes.
-//
-// This is multMcT with every bin holding one value per trait. Records
-// alternate between two pairs of bin sets, as there, and the sets are merged
-// in a fixed order. Split over blocks of columns, each of which works out its
-// own columns of Wt, so nothing is accumulated across threads.
-void multMcTBlock(arma::mat& Wt, const arma::Mat<unsigned char>& planes,
-                  arma::uword ploidy, const arma::vec& offset,
-                  const arma::mat& Tt, int nThreads){
-  arma::uword nT = Tt.n_rows;
-  arma::uword nInd = Tt.n_cols;
-  arma::uword nCol = planes.n_cols;
-  arma::uword nLoci = Wt.n_cols;
-  double alleleScale = 2.0/double(ploidy);
-  arma::vec tSum(nT, arma::fill::zeros);
-  for(arma::uword i=0; i<nInd; ++i){
-    const double* ti = Tt.colptr(i);
-    for(arma::uword k=0; k<nT; ++k){
-      tSum(k) += ti[k];
-    }
-  }
-  arma::uword nBlocks = countBlocks(nCol);
-  if(nBlocks < static_cast<arma::uword>(nThreads)){
-    nThreads = static_cast<int>(nBlocks);
-  }
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nThreads)
-#endif
-  for(arma::uword block=0; block<nBlocks; ++block){
-    arma::uword colStart = blockStart(nCol, nBlocks, block);
-    arma::uword colEnd = blockStart(nCol, nBlocks, block+1);
-    // Four sets of 32 bins of nT values: in each, the low half byte's bins,
-    // then the high's
-    const arma::uword setLen = 32*nT;
-    std::vector<double> bins(4*setLen), merged(setLen);
-    for(arma::uword c=colStart; c<colEnd; ++c){
-      const unsigned char* col = planes.colptr(c);
-      std::fill(bins.begin(), bins.end(), 0.0);
-      for(arma::uword i=0; i<nInd; ++i){
-        const double* ti = Tt.colptr(i);
-        // In a diploid each of an individual's two haplotypes has its own
-        // set, and the next individual takes the other two
-        double* pair = bins.data()+2*(i & 1u)*setLen;
-        for(arma::uword h=0; h<ploidy; ++h){
-          double* bh = (ploidy==2) ? pair+h*setLen : pair;
-          unsigned int b = col[i*ploidy+h];
-          double* lo = bh+(b & 15u)*nT;
-          double* hi = bh+(16+(b>>4))*nT;
-          for(arma::uword k=0; k<nT; ++k){
-            lo[k] += ti[k];
-            hi[k] += ti[k];
-          }
-        }
-      }
-      for(arma::uword e=0; e<setLen; ++e){
-        merged[e] = (bins[e]+bins[setLen+e])+
-          (bins[2*setLen+e]+bins[3*setLen+e]);
-      }
-      for(arma::uword b=0; b<8; ++b){
-        arma::uword j = 8*c+b;
-        if(j>=nLoci){
-          break;
-        }
-        const double* mb = merged.data()+16*(b/4)*nT;
-        unsigned int bit = 1u<<(b%4);
-        double* wj = Wt.colptr(j);
-        for(arma::uword k=0; k<nT; ++k){
-          double sum = 0.0;
-          for(unsigned int q=1; q<16; ++q){
-            if(q & bit){
-              sum += mb[q*nT+k];
-            }
-          }
-          wj[k] = alleleScale*sum-offset(j)*tSum(k);
-        }
-      }
-    }
-  }
-}
-
-// Called by RRBLUP with fastMode TRUE for more than one trait
-//
-// The model is the multiple trait RR-BLUP model, with the marker effects of
-// the traits correlated through Vu and the errors through Ve, and every trait
-// recorded on every individual. The variance components are estimated by
-// REML on a subset of the records, as for one trait, unless they are
-// supplied.
-//
-// With every trait recorded and the same fixed effects for all of them, the
-// canonical transformation separates the traits exactly. Writing Ve = L*L'
-// and L^-1*Vu*L^-T = Q*diag(lam)*Q', the responses Y*T' for T = Q'*L^-1 have
-// identity residual covariance and genetic covariance diag(lam), so trait k
-// of the transformed responses is a single trait RR-BLUP model with variance
-// ratio 1/lam_k. The marker effects are T^-1 times the transformed ones.
-//
-// The transformed models are solved together by preconditioned conjugate
-// gradient, each trait by its own recurrence, with the products with the
-// genotypes taken for every trait at once. The iteration works in whitened
-// effects a_k = u_k/sqrt(lam_k), whose coefficient matrix is
-// lam_k*Mc'*S*Mc+I. A direction with no genetic variance, lam_k of zero,
-// then has no effects and needs no special case. The products, the
-// absorption of the fixed effects and the preconditioner are kept apart from
-// the iteration so that another residual structure only has to replace the
-// last two; one that couples the traits would also need the recurrences
-// joined.
-//
-// x is an indicator vector for the fixed effect levels, as in callRRBLUP
-// [[Rcpp::export]]
-Rcpp::List callFastRRBLUP_MV(const arma::mat& Y, arma::uvec x,
-                             const Rcpp::S4& pop,
-                             arma::Col<int>& lociPerChr, arma::uvec lociLoc,
-                             const arma::mat& VuIn, const arma::mat& VeIn,
-                             arma::uword maxIter, bool estVarComp,
-                             arma::uvec subset, int nThreads){
-  const arma::uword nT = Y.n_cols;
-  if(!Y.is_finite()){
-    Rcpp::stop("RRBLUP fastMode: every trait must be recorded on every individual");
-  }
-  PackedGeno g(pop);
-  LociPos pos = findLoci(g, lociPerChr, lociLoc);
-  arma::uword ploidy = g.ploidy;
-  arma::uword nInd = g.nInd;
-  arma::uword nLoci = pos.base.size();
-  if(Y.n_rows!=nInd){
-    Rcpp::stop("RRBLUP fastMode: the responses must have one row per individual");
-  }
-  arma::Mat<unsigned char> M = decodeChipDosage(g, pos, nThreads);
-  double dP = double(ploidy);
-  // Sum to zero design matrix with an intercept, matching callRRBLUP
-  arma::mat Xfix = makeX(x);
-  arma::uword q = Xfix.n_cols;
-  arma::vec xa(ploidy+1);
-  for(arma::uword i=0; i<xa.n_elem; ++i){
-    xa(i) = (double(i)-dP/2.0)*(2.0/dP);
-  }
-  const double* xaPtr = xa.memptr();
-  // The fixed effects are absorbed with S = I-X*(X'X)^-1*X', which is the
-  // same for every trait because every trait has the same fixed effects
-  arma::mat XtXi = inv_sympd(Xfix.t()*Xfix);
-  arma::mat SY = Y-Xfix*(XtXi*(Xfix.t()*Y));
-  arma::rowvec Xsum = sum(Xfix,0); // X'*1
-
-  // Variance components, by REML on a subset of the records as for one
-  // trait. Whichever of the two cross products is smaller is decomposed.
-  arma::mat Vu, Ve;
-  if(estVarComp){
-    subset -= 1; // R to C++
-    arma::uword nSub = subset.n_elem;
-    arma::mat ySub = Y.rows(subset);
-    arma::mat XSub = Xfix.rows(subset);
-    arma::mat none;
-    if(nLoci<nSub){
-      arma::mat MSub(nSub,nLoci);
-      for(arma::uword j=0; j<nLoci; ++j){
-        const unsigned char* Mcol = M.colptr(j);
-        double* MSubCol = MSub.colptr(j);
-        for(arma::uword i=0; i<nSub; ++i){
-          MSubCol[i] = xaPtr[Mcol[subset(i)]];
-        }
-      }
-      remlMultiTrait(ySub, XSub, MSub, none, true, 1000, 1e-6, Vu, Ve);
-    }else{
-      arma::mat K = gramFromGeno(M, subset, xaPtr);
-      remlMultiTrait(ySub, XSub, none, K, false, 1000, 1e-6, Vu, Ve);
-    }
-  }else{
-    Vu = 0.5*(VuIn+VuIn.t());
-    Ve = 0.5*(VeIn+VeIn.t());
-  }
-  if( (Vu.n_rows!=nT) || (Vu.n_cols!=nT) ||
-      (Ve.n_rows!=nT) || (Ve.n_cols!=nT) ){
-    Rcpp::stop("RRBLUP fastMode: Vu and Ve must be square with one row per trait");
-  }
-  // Vu is checked on its own scale. After the transformation below its
-  // eigenvalues are measured against those of Ve^-1, so an error variance
-  // close to zero for one trait could make a clearly negative variance of
-  // another look like rounding. A negative eigenvalue at rounding level is
-  // set to zero, and the Vu returned is the one fitted.
-  Vu = psdKernel(Vu, "RRBLUP fastMode: Vu must be positive semidefinite");
-
-  // The canonical transformation
-  arma::mat Le;
-  if(!arma::chol(Le, Ve, "lower")){
-    Rcpp::stop("RRBLUP fastMode: Ve must be positive definite");
-  }
-  arma::mat Linv;
-  if(!arma::inv(Linv, arma::trimatl(Le))){
-    Rcpp::stop("RRBLUP fastMode: Ve must be positive definite");
-  }
-  arma::mat A = Linv*Vu*Linv.t();
-  A = 0.5*(A+A.t());
-  arma::vec lam;
-  arma::mat Qv;
-  if(!arma::eig_sym(lam, Qv, A)){
-    Rcpp::stop("RRBLUP fastMode: decomposition of Vu failed");
-  }
-  // These are the eigenvalues of a covariance matrix among traits, not of a
-  // cross product of records, so rankCutoff does not apply. Vu has been
-  // checked above, so a negative eigenvalue here is rounding and a direction
-  // with no genetic variance. A positive eigenvalue is the variance ratio of
-  // its transformed trait and is kept however small it is next to the
-  // largest, because the ratios of different transformed traits need not be
-  // comparable: an error variance close to zero for one trait makes its ratio
-  // huge without making any other trait's ratio negligible.
-  if(!(lam.max()>0.0)){
-    Rcpp::stop("RRBLUP fastMode: estimated marker variance is not positive");
-  }
-  lam.elem(find(lam<0.0)).zeros();
-  arma::vec sqrtLam = sqrt(lam);
-  arma::mat T = Qv.t()*Linv;
-  arma::mat Tinv = Le*Qv;
-  arma::mat SYs = SY*T.t(); // absorbed responses, transformed
-
-  // One pass over the genotypes gives the column means, the right hand sides
-  // and the diagonal of Mc'*S*Mc, from which every trait's preconditioner
-  // follows. As for one trait, the pass splits over loci and accumulates
-  // into scalars.
-  arma::rowvec Mmean(nLoci);
-  arma::vec dg(nLoci);
-  arma::mat Rt(nT,nLoci); // right hand sides, one column per marker
-  arma::rowvec SYsSum = sum(SYs,0);
-  const double* XfixPtr = Xfix.memptr();
-  {
-    arma::uword nBlocks = countBlocks(nLoci);
-    int setupThreads = nThreads;
-    if(nBlocks < static_cast<arma::uword>(setupThreads)){
-      setupThreads = static_cast<int>(nBlocks);
-    }
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(setupThreads)
-#endif
-    for(arma::uword block=0; block<nBlocks; ++block){
-      arma::uword lociStart = blockStart(nLoci, nBlocks, block);
-      arma::uword lociEnd = blockStart(nLoci, nBlocks, block+1);
-      arma::vec XtM(q), sSy(nT);
-      for(arma::uword j=lociStart; j<lociEnd; ++j){
-        const unsigned char* Mcol = M.colptr(j);
-        double s1 = 0.0, s2 = 0.0;
-        XtM.zeros();
-        sSy.zeros();
-        for(arma::uword i=0; i<nInd; ++i){
-          double value = xaPtr[Mcol[i]];
-          s1 += value;
-          s2 += value*value;
-          for(arma::uword k=0; k<nT; ++k){
-            sSy(k) += value*SYs(i,k);
-          }
-          for(arma::uword k=0; k<q; ++k){
-            XtM(k) += XfixPtr[i+k*nInd]*value;
-          }
-        }
-        double mean = s1/double(nInd);
-        Mmean(j) = mean;
-        for(arma::uword k=0; k<nT; ++k){
-          Rt(k,j) = sqrtLam(k)*(sSy(k)-mean*SYsSum(k));
-        }
-        // Centering the column shifts X'*Mc and takes n*mean^2 off Mc'*Mc
-        for(arma::uword k=0; k<q; ++k){
-          XtM(k) -= mean*Xsum(k);
-        }
-        double diagonal = s2-s1*mean-as_scalar(XtM.t()*XtXi*XtM);
-        if(diagonal<0.0){
-          // Rounding only, the true value cannot be negative
-          diagonal = 0.0;
-        }
-        dg(j) = diagonal;
-      }
-    }
-  }
-  arma::mat precond = lam*dg.t()+1.0;
-
-  // As for one trait, the iteration works from the markers packed to one bit
-  // per allele, built only once the dosages have been freed
-  M.reset();
-  arma::Mat<unsigned char> planes = packChipPlanes(g, pos, nThreads);
-  arma::vec offset = 1.0+Mmean.t();
-  arma::mat tabs(32*nT,planes.n_cols);
-
-  // Preconditioned conjugate gradient on the whitened effects. The
-  // transformed traits are separate systems, so each has its own recurrence,
-  // with its own step lengths and its own test of convergence against its
-  // initial residual, as if it were fitted on its own. A shared recurrence
-  // would let a trait whose residual is far larger, such as one with an
-  // error variance close to zero, decide when every trait stops. The
-  // recurrences share only the products with the genotypes, which are taken
-  // for every trait at once. Each product with the coefficient matrix is
-  //   sqrt(lam)*(Mc'*(S*(Mc*(sqrt(lam)*p)))) + p
-  // with the scaling by sqrt(lam) applied trait by trait. A trait that has
-  // converged keeps a search direction of zero, which leaves it unchanged.
-  arma::mat At(nT,nLoci,arma::fill::zeros);
-  arma::mat Zt = Rt/precond;
-  arma::mat Pt = Zt;
-  arma::mat Apt(nT,nLoci), Ps(nT,nLoci);
-  arma::mat Tt(nT,nInd);
-  arma::vec rNorm0 = sqrt(sum(square(Rt),1));
-  arma::vec rz = sum(Rt%Zt,1);
-  std::vector<bool> active(nT);
-  arma::uword nActive = 0;
-  for(arma::uword k=0; k<nT; ++k){
-    active[k] = (rNorm0(k)>0.0);
-    if(active[k]){
-      ++nActive;
-    }else{
-      Pt.row(k).zeros();
-    }
-  }
-  for(arma::uword iter=0; (iter<maxIter)&&(nActive>0); ++iter){
-    Ps = Pt;
-    Ps.each_col() %= sqrtLam;
-    multMcBlock(Tt, planes, ploidy, offset, Ps, tabs, nThreads);
-    Tt -= ((Tt*Xfix)*XtXi)*Xfix.t(); // S applied to each trait
-    multMcTBlock(Apt, planes, ploidy, offset, Tt, nThreads);
-    Apt.each_col() %= sqrtLam;
-    Apt += Pt;
-    arma::vec pAp = sum(Pt%Apt,1);
-    for(arma::uword k=0; k<nT; ++k){
-      if(!active[k]) continue;
-      if(pAp(k)<=0.0){
-        // The matrix is positive definite, so this is rounding once there is
-        // nothing left to solve for
-        active[k] = false;
-        --nActive;
-        Pt.row(k).zeros();
-        continue;
-      }
-      double step = rz(k)/pAp(k);
-      At.row(k) += step*Pt.row(k);
-      Rt.row(k) -= step*Apt.row(k);
-      if(norm(Rt.row(k),2)<=1.0e-8*rNorm0(k)){
-        active[k] = false;
-        --nActive;
-        Pt.row(k).zeros();
-        continue;
-      }
-      Zt.row(k) = Rt.row(k)/precond.row(k);
-      double rzNew = accu(Rt.row(k)%Zt.row(k));
-      Pt.row(k) = Zt.row(k)+(rzNew/rz(k))*Pt.row(k);
-      rz(k) = rzNew;
-    }
-  }
-  if(nActive>0){
-    Rf_warning("callFastRRBLUP: reached maxIter without converging");
-  }
-
-  // Back to the marker effects of the original traits, U = U*T^-T, held here
-  // with one column per marker
-  At.each_col() %= sqrtLam;
-  arma::mat Ut = Tinv*At;
-
-  // Fixed effects, recovered from the solution. With the same fixed effects
-  // for every trait and every trait recorded, generalized least squares
-  // reduces to least squares trait by trait. They are found against the
-  // centered genotypes, while the genetic values are predicted from the
-  // uncentered ones, so the intercept takes off Mmean*U.
-  multMcBlock(Tt, planes, ploidy, offset, Ut, tabs, nThreads);
-  arma::mat B = XtXi*(Xfix.t()*(Y-Tt.t()));
-  arma::mat alpha = Ut.t();
-  arma::rowvec shift = Mmean*alpha;
-
-  return Rcpp::List::create(Rcpp::Named("alpha")=alpha,
-                            Rcpp::Named("beta")=-shift,
-                            Rcpp::Named("mu")=B.row(0)-shift,
-                            Rcpp::Named("Vu")=Vu,
-                            Rcpp::Named("Ve")=Ve);
 }
 
 // Called by RRBLUP function
@@ -2046,10 +1266,14 @@ void scaAverageEffects(const arma::rowvec& Mmean1, const arma::rowvec& Mmean2,
       double gv1, gv0, gvMu, alpha, numer, denom;
       if(fixed(i)==0){
         d(i,k) = u2(i,k) + meanD;
+        // A heterozygote's value depends on which parent gave it the allele,
+        // because the two parents have effects of their own
+        double hetMat = d(i,k) + u0(i,k) - u1(i,k); // Allele from the mother
+        double hetPat = d(i,k) - u0(i,k) + u1(i,k); // Allele from the father
         //alpha1
         gv1 = (p2(i)+intraD(i)/p1(i))*(u0(i,k)+u1(i,k)) +
-          ((1-p2(i))-intraD(i)/p1(i))*d(i,k);
-        gv0 = (p2(i)-intraD(i)/(1-p1(i)))*d(i,k) +
+          ((1-p2(i))-intraD(i)/p1(i))*hetMat;
+        gv0 = (p2(i)-intraD(i)/(1-p1(i)))*hetPat +
           ((1-p2(i))+intraD(i)/(1-p1(i)))*(-u0(i,k)-u1(i,k));
         gvMu = p1(i)*gv1+(1-p1(i))*gv0;
         numer = p1(i)*(gv1-gvMu)*(1.0-Mmean1(i)) +
@@ -2061,8 +1285,8 @@ void scaAverageEffects(const arma::rowvec& Mmean1, const arma::rowvec& Mmean2,
         alpha1(i,k) = alpha;
         //alpha2
         gv1 = (p1(i)+intraD(i)/p2(i))*(u0(i,k)+u1(i,k)) +
-          ((1-p1(i))-intraD(i)/p2(i))*d(i,k);
-        gv0 = (p1(i)-intraD(i)/(1-p2(i)))*d(i,k) +
+          ((1-p1(i))-intraD(i)/p2(i))*hetPat;
+        gv0 = (p1(i)-intraD(i)/(1-p2(i)))*hetMat +
           ((1-p1(i))+intraD(i)/(1-p2(i)))*(-u0(i,k)-u1(i,k));
         gvMu = p2(i)*gv1+(1-p2(i))*gv0;
         numer = p2(i)*(gv1-gvMu)*(1.0-Mmean2(i)) +
@@ -2082,12 +1306,15 @@ void scaAverageEffects(const arma::rowvec& Mmean1, const arma::rowvec& Mmean2,
 }
 
 // Called by RRBLUP_D function
-// theta holds supplied variance components, as in callRRBLUP, or is empty
+// theta holds supplied variance components, as in callRRBLUP, or is empty,
+// and VuStart and VeStart values to start REML from, see fitRRBLUPMK
 // [[Rcpp::export]]
 Rcpp::List callRRBLUP_D(arma::mat y, arma::uvec x,
                         const Rcpp::S4& pop,
                         arma::Col<int>& lociPerChr, arma::uvec lociLoc,
-                        int maxIter, int nThreads, arma::vec theta){
+                        int maxIter, int nThreads, arma::vec theta,
+                        const arma::field<arma::mat>& VuStart,
+                        const arma::mat& VeStart){
   // Fit GS model
   PackedGeno g(pop);
   arma::uword ploidy = g.ploidy;
@@ -2123,7 +1350,10 @@ Rcpp::List callRRBLUP_D(arma::mat y, arma::uvec x,
   // The genotypes are only needed for the frequencies above, so they are
   // freed before the model is fitted rather than held through it
   M.reset();
-  Rcpp::List ans = fitRRBLUPMK(y, X, Mlist, maxIter, theta);
+  Rcpp::List ans = fitRRBLUPMK(y, X, Mlist, maxIter, theta, VuStart,
+                               VeStart);
+  arma::mat beta = ans["beta"];
+  arma::rowvec mu = fittedIntercept(beta, x, y);
 
   // Clear memory
   y.reset();
@@ -2133,7 +1363,6 @@ Rcpp::List callRRBLUP_D(arma::mat y, arma::uvec x,
   // Solve for average effect, trait by trait. The frequencies above are the
   // same for every trait, and a multiple trait fit has one column of fixed
   // effects and of marker effects per trait.
-  arma::mat beta = ans["beta"];
   arma::field<arma::mat> u = ans["u"];
   arma::mat alpha, d;
   domAverageEffects(freqMat, fixed, u(0), u(1), beta.row(beta.n_rows-1),
@@ -2144,7 +1373,7 @@ Rcpp::List callRRBLUP_D(arma::mat y, arma::uvec x,
     Rcpp::Named("beta")=negMeanProduct(Mmean,alpha),
     Rcpp::Named("a")=u(0),
     Rcpp::Named("d")=d,
-    Rcpp::Named("mu")=beta.row(0),
+    Rcpp::Named("mu")=mu,
     Rcpp::Named("Vu")=ans["Vu"],
     Rcpp::Named("Ve")=ans["Ve"]
   );
@@ -2243,34 +1472,44 @@ Rcpp::List callRRBLUP_D2(arma::mat y, arma::uvec x,
 }
 
 // Called by RRBLUP function
+// Y can have missing values, for traits not recorded on some individuals, as
+// it can for the multiple trait models below.
+// VuStart and VeStart are values to start REML from, or empty for its own
 // [[Rcpp::export]]
 Rcpp::List callRRBLUP_MV(arma::mat Y, arma::uvec x,
                          const Rcpp::S4& pop,
                          arma::Col<int>& lociPerChr, arma::uvec lociLoc,
-                         int maxIter, int nThreads){
+                         int maxIter, int nThreads,
+                         const arma::mat& VuStart, const arma::mat& VeStart){
   PackedGeno g(pop);
   arma::uword ploidy = g.ploidy;
   arma::mat X = makeX(x);
   arma::mat M = genoToGenoA(genoDosage(g,lociPerChr,lociLoc,0,ploidy,nThreads),
                             ploidy,nThreads);
   arma::rowvec Mmean = mean(M);
-  Rcpp::List ans = solveRRBLUPMV(Y, X, M, maxIter);
+  const bool warm = (VuStart.n_elem>0) && (VeStart.n_elem>0);
+  Rcpp::List ans = solveRRBLUPMVStart(Y, X, M, maxIter, 1e-6,
+                                      warm ? &VuStart : nullptr,
+                                      warm ? &VeStart : nullptr);
   arma::mat u = ans["u"];
   arma::mat beta = ans["beta"];
   return Rcpp::List::create(Rcpp::Named("alpha")=u,
                             Rcpp::Named("beta")=-(Mmean*u),
-                            Rcpp::Named("mu")=beta.row(0),
+                            Rcpp::Named("mu")=fittedIntercept(beta, x, Y),
                             Rcpp::Named("Vu")=ans["Vu"],
                             Rcpp::Named("Ve")=ans["Ve"]);
 }
 
 // Called by RRBLUP_GCA function
-// theta holds supplied variance components, as in callRRBLUP, or is empty
+// theta holds supplied variance components, as in callRRBLUP, or is empty,
+// and VuStart and VeStart values to start REML from, see fitRRBLUPMK
 // [[Rcpp::export]]
 Rcpp::List callRRBLUP_GCA(arma::mat y, arma::uvec x,
                           const Rcpp::S4& pop,
                           arma::Col<int>& lociPerChr, arma::uvec lociLoc,
-                          int maxIter, int nThreads, arma::vec theta){
+                          int maxIter, int nThreads, arma::vec theta,
+                          const arma::field<arma::mat>& VuStart,
+                          const arma::mat& VeStart){
   PackedGeno g(pop);
   arma::uword ploidy = g.ploidy;
   arma::field<arma::mat> Mlist(2);
@@ -2281,7 +1520,7 @@ Rcpp::List callRRBLUP_GCA(arma::mat y, arma::uvec x,
   arma::rowvec Mmean1 = mean(Mlist(0));
   arma::rowvec Mmean2 = mean(Mlist(1));
   arma::mat X = makeX(x);
-  Rcpp::List ans = fitRRBLUPMK(y,X,Mlist,maxIter,theta);
+  Rcpp::List ans = fitRRBLUPMK(y,X,Mlist,maxIter,theta,VuStart,VeStart);
   // A multiple trait fit has one column of effects per trait
   arma::field<arma::mat> u = ans["u"];
   arma::mat beta = ans["beta"];
@@ -2289,7 +1528,7 @@ Rcpp::List callRRBLUP_GCA(arma::mat y, arma::uvec x,
                             Rcpp::Named("alpha2")=u(1),
                             Rcpp::Named("beta1")=negMeanProduct(Mmean1,u(0)),
                             Rcpp::Named("beta2")=negMeanProduct(Mmean2,u(1)),
-                            Rcpp::Named("mu")=beta.row(0),
+                            Rcpp::Named("mu")=fittedIntercept(beta, x, y),
                             Rcpp::Named("Vu")=ans["Vu"],
                             Rcpp::Named("Ve")=ans["Ve"]);
 }
@@ -2323,13 +1562,16 @@ Rcpp::List callRRBLUP_GCA2(arma::mat y, arma::uvec x,
 }
 
 // Called by RRBLUP_SCA function
-// theta holds supplied variance components, as in callRRBLUP, or is empty
+// theta holds supplied variance components, as in callRRBLUP, or is empty,
+// and VuStart and VeStart values to start REML from, see fitRRBLUPMK
 // Only works with diploids
 // [[Rcpp::export]]
 Rcpp::List callRRBLUP_SCA(arma::mat y, arma::uvec x,
                           const Rcpp::S4& pop,
                           arma::Col<int>& lociPerChr, arma::uvec lociLoc,
-                          int maxIter, int nThreads, arma::vec theta){
+                          int maxIter, int nThreads, arma::vec theta,
+                          const arma::field<arma::mat>& VuStart,
+                          const arma::mat& VeStart){
   PackedGeno g(pop);
   arma::uword ploidy = g.ploidy;
   arma::field<arma::mat> Mlist(3);
@@ -2372,7 +1614,10 @@ Rcpp::List callRRBLUP_SCA(arma::mat y, arma::uvec x,
   arma::mat X;
   X = join_rows(makeX(x),sum(Mlist(2),1));
   
-  Rcpp::List ans = fitRRBLUPMK(y, X, Mlist, maxIter, theta);
+  Rcpp::List ans = fitRRBLUPMK(y, X, Mlist, maxIter, theta, VuStart,
+                               VeStart);
+  arma::mat beta = ans["beta"];
+  arma::rowvec mu = fittedIntercept(beta, x, y);
   
   // Clear memory
   y.reset();
@@ -2382,7 +1627,6 @@ Rcpp::List callRRBLUP_SCA(arma::mat y, arma::uvec x,
   // Solve for average effect, trait by trait. The frequencies above are the
   // same for every trait, and a multiple trait fit has one column of fixed
   // effects and of marker effects per trait.
-  arma::mat beta = ans["beta"];
   arma::field<arma::mat> u = ans["u"];
   arma::mat alpha1, alpha2, d;
   scaAverageEffects(Mmean1, Mmean2, p12, fixed, u(0), u(1), u(2),
@@ -2396,7 +1640,7 @@ Rcpp::List callRRBLUP_SCA(arma::mat y, arma::uvec x,
     Rcpp::Named("a1")=u(0),
     Rcpp::Named("a2")=u(1),
     Rcpp::Named("d")=d,
-    Rcpp::Named("mu")=beta.row(0),
+    Rcpp::Named("mu")=mu,
     Rcpp::Named("Vu")=ans["Vu"],
     Rcpp::Named("Ve")=ans["Ve"]
   );
@@ -2476,10 +1720,14 @@ Rcpp::List callRRBLUP_SCA2(arma::mat y, arma::uvec x,
     double gv1, gv0, gvMu, alpha, numer, denom;
     if(fixed(i)==0){
       d(i) = u(i,2) + meanD;
+      // A heterozygote's value depends on which parent gave it the allele,
+      // because the two parents have effects of their own
+      double hetMat = d(i) + u(i,0) - u(i,1); // Allele from the mother
+      double hetPat = d(i) - u(i,0) + u(i,1); // Allele from the father
       //alpha1
       gv1 = (p2(i)+intraD(i)/p1(i))*(u(i,0)+u(i,1)) + 
-        ((1-p2(i))-intraD(i)/p1(i))*d(i);
-      gv0 = (p2(i)-intraD(i)/(1-p1(i)))*d(i) + 
+        ((1-p2(i))-intraD(i)/p1(i))*hetMat;
+      gv0 = (p2(i)-intraD(i)/(1-p1(i)))*hetPat + 
         ((1-p2(i))+intraD(i)/(1-p1(i)))*(-u(i,0)-u(i,1));
       gvMu = p1(i)*gv1+(1-p1(i))*gv0;
       numer = p1(i)*(gv1-gvMu)*(1.0-Mmean1(i)) + 
@@ -2491,8 +1739,8 @@ Rcpp::List callRRBLUP_SCA2(arma::mat y, arma::uvec x,
       alpha1(i) = alpha;
       //alpha2
       gv1 = (p1(i)+intraD(i)/p2(i))*(u(i,0)+u(i,1)) + 
-        ((1-p1(i))-intraD(i)/p2(i))*d(i);
-      gv0 = (p1(i)-intraD(i)/(1-p2(i)))*d(i) + 
+        ((1-p1(i))-intraD(i)/p2(i))*hetPat;
+      gv0 = (p1(i)-intraD(i)/(1-p2(i)))*hetMat + 
         ((1-p1(i))+intraD(i)/(1-p2(i)))*(-u(i,0)-u(i,1));
       gvMu = p2(i)*gv1+(1-p2(i))*gv0;
       numer = p2(i)*(gv1-gvMu)*(1.0-Mmean2(i)) + 

@@ -1,12 +1,10 @@
-# fmt: skip file
-
 #' @useDynLib AlphaSimR, .registration = TRUE
 #' @import Rcpp
-#' @importFrom methods new validObject is .hasSlot slot
+#' @importFrom methods new validObject is .hasSlot slot slot<-
 #' @importFrom methods show classLabel
 #' @importFrom stats aggregate var cov2cor lm coef model.matrix
 #' @importFrom stats rnorm dnorm qnorm pnorm qgamma rbinom runif rpois
-#' @importFrom stats na.omit setNames integrate uniroot sd optimize
+#' @importFrom stats na.omit setNames integrate uniroot sd optimize contr.sum
 #' @importFrom utils combn read.table write.table packageDescription
 #' @importFrom R6 R6Class
 #' @importFrom Rdpack reprompt
