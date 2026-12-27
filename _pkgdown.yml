@@ -36,6 +36,9 @@ reference:
   - SimParam-altAddTraitAD
   - SimParam-manAddTrait
   - SimParam-importTrait
+  - SimParam-setPhenoModel
+  - SimParam-getPhenoModel
+  - SimParam-clearPhenoModel
   - SimParam-setVarE
   - SimParam-setCorE
   - SimParam-restrSegSites

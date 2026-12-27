@@ -12,3 +12,6 @@
 ^AGENTS\.md$
 ^TODO\.txt$
 ^\.gitattributes$
+^Notes_on_pheno_models\.md$
+^Notes_on_setPhenoModel_API_sketch\.jpg$
+^Notes_on_latent_vs_obs_genParam\.md$

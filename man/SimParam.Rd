@@ -42,7 +42,14 @@ The object is then changed through its methods, such as
     Each \code{addTrait} method models additive effects plus the
     effects named in its suffix: D for dominance, E for epistasis and
     G for genotype-by-environment interaction.}
+  \item{Changing traits (advanced)}{
+    \code{\link[=SimParam-switchTrait]{switchTrait()}},
+    \code{\link[=SimParam-removeTrait]{removeTrait()}},
+    \code{\link[=SimParam-rescaleTraits]{rescaleTraits()}}}
   \item{Phenotypes}{
+    \code{\link[=SimParam-setPhenoModel]{setPhenoModel()}},
+    \code{\link[=SimParam-getPhenoModel]{getPhenoModel()}},
+    \code{\link[=SimParam-clearPhenoModel]{clearPhenoModel()}},
     \code{\link[=SimParam-setVarE]{setVarE()}},
     \code{\link[=SimParam-setCorE]{setCorE()}} (deprecated)}
   \item{Choosing loci and SNP chips}{
@@ -56,10 +63,6 @@ The object is then changed through its methods, such as
     \code{\link[=SimParam-switchGenMap]{switchGenMap()}},
     \code{\link[=SimParam-switchFemaleMap]{switchFemaleMap()}},
     \code{\link[=SimParam-switchMaleMap]{switchMaleMap()}}}
-  \item{Changing traits}{
-    \code{\link[=SimParam-switchTrait]{switchTrait()}},
-    \code{\link[=SimParam-removeTrait]{removeTrait()}},
-    \code{\link[=SimParam-rescaleTraits]{rescaleTraits()}}}
 }
 The methods \code{addToRec()}, \code{ibdHaplo()},
 \code{updateLastId()}, \code{addToPed()}, \code{addFounderGenomes()},

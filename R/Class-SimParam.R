@@ -56,7 +56,14 @@
 #'     Each \code{addTrait} method models additive effects plus the
 #'     effects named in its suffix: D for dominance, E for epistasis and
 #'     G for genotype-by-environment interaction.}
+#'   \item{Changing traits (advanced)}{
+#'     \code{\link[=SimParam-switchTrait]{switchTrait()}},
+#'     \code{\link[=SimParam-removeTrait]{removeTrait()}},
+#'     \code{\link[=SimParam-rescaleTraits]{rescaleTraits()}}}
 #'   \item{Phenotypes}{
+#'     \code{\link[=SimParam-setPhenoModel]{setPhenoModel()}},
+#'     \code{\link[=SimParam-getPhenoModel]{getPhenoModel()}},
+#'     \code{\link[=SimParam-clearPhenoModel]{clearPhenoModel()}},
 #'     \code{\link[=SimParam-setVarE]{setVarE()}},
 #'     \code{\link[=SimParam-setCorE]{setCorE()}} (deprecated)}
 #'   \item{Choosing loci and SNP chips}{
@@ -70,10 +77,6 @@
 #'     \code{\link[=SimParam-switchGenMap]{switchGenMap()}},
 #'     \code{\link[=SimParam-switchFemaleMap]{switchFemaleMap()}},
 #'     \code{\link[=SimParam-switchMaleMap]{switchMaleMap()}}}
-#'   \item{Changing traits}{
-#'     \code{\link[=SimParam-switchTrait]{switchTrait()}},
-#'     \code{\link[=SimParam-removeTrait]{removeTrait()}},
-#'     \code{\link[=SimParam-rescaleTraits]{rescaleTraits()}}}
 #' }
 #' The methods \code{addToRec()}, \code{ibdHaplo()},
 #' \code{updateLastId()}, \code{addToPed()}, \code{addFounderGenomes()},
@@ -207,6 +210,7 @@ SimParam = R6Class(
       # Private items
       private$.restrSites = TRUE
       private$.traits = list()
+      private$.phenoModels = list()
       private$.segSites = founderPop@nLoci
       private$.sexes = "no"
       .checkGenMap(founderPop@genMap)
@@ -1465,6 +1469,7 @@ SimParam = R6Class(
                   traitPos<=self$nTraits && traitPos>0)
       tmp = .calcGenParam(lociMap, self$founderPop, self, nThreads)
       private$.traits[[traitPos]] = lociMap
+      private$.phenoModels[traitPos] = list(NULL)
       private$.varA[traitPos] = popVar(tmp$bv)[1]
       private$.varG[traitPos] = popVar(tmp$gv)[1]
       if(is.matrix(private$.varE)){
@@ -1488,6 +1493,7 @@ SimParam = R6Class(
                 "traits must be between 1 and nTraits"=
                   max(traits)<=self$nTraits && min(traits)>0)
       private$.traits = private$.traits[-traits]
+      private$.phenoModels = private$.phenoModels[-traits]
       private$.varA = private$.varA[-traits]
       private$.varG = private$.varG[-traits]
       if(is.matrix(private$.varE)){
@@ -1502,7 +1508,35 @@ SimParam = R6Class(
       invisible(self)
     },
 
+    setPhenoModel = function(trait=1, dist="gaussian", link=NULL,
+                             mean=NULL, offset=0, includeVarE=NULL,
+                             size=NULL, shape=NULL, p=NULL, threshold=NULL){
+      trait = phenoModelTraits(trait, self, single=TRUE)
+      model = makePhenoModel(dist=dist, link=link, mean=mean, offset=offset,
+                              includeVarE=includeVarE, size=size, shape=shape,
+                              p=p, threshold=threshold, trait=trait,
+                              simParam=self)
+      private$.phenoModels[trait] = list(model)
+      invisible(self)
+    },
+
+    getPhenoModel = function(trait=NULL){
+      if(is.null(trait)) trait = seq_len(self$nTraits)
+      trait = phenoModelTraits(trait, self)
+      private$.phenoModels[trait]
+    },
+
+    clearPhenoModel = function(trait=NULL){
+      if(is.null(trait)) trait = seq_len(self$nTraits)
+      trait = phenoModelTraits(trait, self)
+      private$.phenoModels[trait] = rep(list(NULL), length(trait))
+      invisible(self)
+    },
+
     setVarE = function(h2=NULL, H2=NULL, varE=NULL, corE=NULL){
+      if(!is.null(h2) || !is.null(H2)){
+        checkPhenoHeritability(seq_len(self$nTraits), self)
+      }
       # Check validity of corE, if supplied
       if(!is.null(corE)){
         checkCorMat(corE, self$nTraits)
@@ -2149,6 +2183,7 @@ SimParam = R6Class(
     .nThreads="integer",
     .restrSites="logical",
     .traits="list",
+    .phenoModels=list(),
     .segSites="integer",
     .sexes="character",
     .femaleMap="list",
@@ -2283,6 +2318,7 @@ SimParam = R6Class(
       }
 
       private$.traits[[self$nTraits + 1L]] = lociMap
+      private$.phenoModels[self$nTraits] = list(NULL)
       private$.varA = c(private$.varA,varA)
       private$.varG = c(private$.varG,varG)
       # .varE holds a covariance matrix when setVarE was given one, and

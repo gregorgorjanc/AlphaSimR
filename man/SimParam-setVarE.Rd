@@ -11,6 +11,14 @@ will be used to automatically generate phenotypes when new
 populations are created. See the details section of \code{\link{setPheno}}
 for more information about each argument and how they
 should be used.
+
+The \code{h2} and \code{H2} arguments require every trait to have a
+Gaussian identity phenotype model with Gaussian error enabled (including
+the default model). For non-Gaussian models, specify underlying Gaussian
+error through \code{varE} and sampling variation through the phenotype
+model's distribution parameters. Non-Gaussian heritability conversion is
+not yet implemented. To set heritability for only the Gaussian traits in
+a mixed population, use \code{setPheno} with \code{traits}.
 }
 \section{Usage}{
 

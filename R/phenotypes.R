@@ -91,7 +91,27 @@ calcPheno = function(pop, varE, reps, p, traits, simParam=NULL){
   gv = gv[,traits,drop=FALSE]
 
   # Calculate new phenotypes
-  newPheno = addError(gv=gv, varE=varE, reps=reps)
+  # Serialized R6 objects retain their original methods. Older SimParams
+  # have no model getter and continue to use the Gaussian path.
+  models = if(is.null(simParam$getPhenoModel)) rep(list(NULL), nTraits) else simParam$getPhenoModel(traits)
+  useError = vapply(models, function(model){
+    is.null(model) || model$includeVarE
+  }, logical(1))
+  # Sample only the Gaussian components the models actually use. Subsetting
+  # preserves their covariance and avoids NA variances on conditional models.
+  newPheno = gv
+  if(all(useError)){
+    newPheno = addError(gv=gv, varE=varE, reps=reps)
+  }else if(any(useError)){
+    errorVar = if(is.matrix(varE)) varE[useError,useError,drop=FALSE] else varE[useError]
+    newPheno[,useError] = addError(gv=gv[,useError,drop=FALSE],
+                                   varE=errorVar, reps=reps[useError])
+  }
+  for(i in seq_len(nTraits)){
+    if(!is.null(models[[i]])){
+      newPheno[,i] = applyPhenoModel(newPheno[,i], models[[i]])
+    }
+  }
 
   # Add to old phenotype
   pheno = pop@pheno
@@ -103,8 +123,9 @@ calcPheno = function(pop, varE, reps, p, traits, simParam=NULL){
 #' @title Set phenotypes
 #'
 #' @description
-#' Sets phenotypes for all traits by adding random error
-#' from a multivariate normal distribution.
+#' Sets phenotypes by adding Gaussian error on the underlying scale and
+#' applying any models registered with
+#' \code{\link[=SimParam-setPhenoModel]{SimParam$setPhenoModel()}}.
 #'
 #' @param pop an object of \code{\link{Pop-class}} or
 #' \code{\link{HybridPop-class}}
@@ -173,6 +194,17 @@ calcPheno = function(pop, varE, reps, p, traits, simParam=NULL){
 #' of every trait, but when traits names only some of them, the phenotypes
 #' of the other traits are kept as they were.
 #'
+#' Registered phenotype models act only on the selected traits, before
+#' \code{finalizePheno}. The \code{h2} and \code{H2} arguments are
+#' supported only for Gaussian identity phenotype models with Gaussian
+#' error enabled, including the default model. They error if any selected
+#' trait has a non-Gaussian model. Non-Gaussian heritability conversion is
+#' not yet implemented. The \code{varE} and \code{reps} arguments describe
+#' the underlying Gaussian scale.
+#' A model with \code{includeVarE=FALSE} ignores Gaussian error.
+#' Replication does not average independent draws from the observation
+#' distribution; each call generates one observation per individual.
+#'
 #' @return Returns an object of \code{\link{Pop-class}} or
 #' \code{\link{HybridPop-class}} if onlyPheno=FALSE, if
 #' onlyPheno=TRUE a matrix is returned
@@ -223,6 +255,9 @@ setPheno = function(pop, h2=NULL, H2=NULL, varE=NULL, corE=NULL,
     }
   }
   nTraits = length(traits)
+  if(!is.null(h2) || !is.null(H2)){
+    checkPhenoHeritability(traits, simParam)
+  }
 
   # Check for valid length of reps vector
   if(length(reps)==1){
@@ -314,7 +349,7 @@ setPheno = function(pop, h2=NULL, H2=NULL, varE=NULL, corE=NULL,
     }
   }else{
     if(is.matrix(simParam$varE)){
-      varE = simParam$varE[traits, traits]
+      varE = simParam$varE[traits, traits, drop=FALSE]
     }else{
       varE = simParam$varE[traits]
     }

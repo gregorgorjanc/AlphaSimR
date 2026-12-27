@@ -261,7 +261,11 @@ hybridCross = function(females, males,
       gxe[[i]] = tmp[[2]]
     }
   }
-  if(simParam$nTraits>0){
+  # Keep the historical RNG path when no observation models are registered.
+  # With models, let setPheno draw exactly the errors and observations needed.
+  hasPhenoModels = !is.null(simParam$getPhenoModel) &&
+    any(!vapply(simParam$getPhenoModel(), is.null, logical(1)))
+  if(simParam$nTraits>0 && !hasPhenoModels){
     pheno = addError(gv, simParam$varE,
                      reps=rep(1, simParam$nTraits))
   }else{
@@ -276,6 +280,10 @@ hybridCross = function(females, males,
                gv=gv,
                pheno=pheno,
                gxe=gxe)
+  if(hasPhenoModels){
+    # Hybrid creation has historically used the central GxE environment.
+    output = setPheno(output, p=0.5, simParam=simParam)
+  }
   return(output)
 }
 

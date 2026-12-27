@@ -61,8 +61,9 @@ Returns an object of \code{\link{Pop-class}} or
 onlyPheno=TRUE a matrix is returned
 }
 \description{
-Sets phenotypes for all traits by adding random error
-from a multivariate normal distribution.
+Sets phenotypes by adding Gaussian error on the underlying scale and
+applying any models registered with
+\code{\link[=SimParam-setPhenoModel]{SimParam$setPhenoModel()}}.
 }
 \details{
 There are three arguments for setting the error variance of a
@@ -106,6 +107,17 @@ with no error variance set there gets missing phenotypes.
 The \code{finalizePheno} function in simParam is given the phenotypes
 of every trait, but when traits names only some of them, the phenotypes
 of the other traits are kept as they were.
+
+Registered phenotype models act only on the selected traits, before
+\code{finalizePheno}. The \code{h2} and \code{H2} arguments are
+supported only for Gaussian identity phenotype models with Gaussian
+error enabled, including the default model. They error if any selected
+trait has a non-Gaussian model. Non-Gaussian heritability conversion is
+not yet implemented. The \code{varE} and \code{reps} arguments describe
+the underlying Gaussian scale.
+A model with \code{includeVarE=FALSE} ignores Gaussian error.
+Replication does not average independent draws from the observation
+distribution; each call generates one observation per individual.
 }
 \examples{
 #Create founder haplotypes

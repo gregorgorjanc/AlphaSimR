@@ -828,6 +828,14 @@ NULL
 #' for more information about each argument and how they
 #' should be used.
 #'
+#' The \code{h2} and \code{H2} arguments require every trait to have a
+#' Gaussian identity phenotype model with Gaussian error enabled (including
+#' the default model). For non-Gaussian models, specify underlying Gaussian
+#' error through \code{varE} and sampling variation through the phenotype
+#' model's distribution parameters. Non-Gaussian heritability conversion is
+#' not yet implemented. To set heritability for only the Gaussian traits in
+#' a mixed population, use \code{setPheno} with \code{traits}.
+#'
 #' @eval .simParamUsage("setVarE")
 #'
 #' @section Arguments:
@@ -1276,4 +1284,159 @@ NULL
 #'
 #' @name SimParam-rescaleTraits
 #' @aliases SimParam$rescaleTraits
+NULL
+
+#' Set a phenotype observation model
+#'
+#' @description Stores one trait's observation model for repeated use by
+#' \code{\link{setPheno}} and by population creation. Genetic values remain
+#' on their original underlying scale. Models are applied before the user
+#' \code{finalizePheno} hook.
+#'
+#' @eval .simParamUsage("setPhenoModel")
+#' @section Arguments:
+#' \describe{
+#'   \item{\code{trait}}{a single trait index or name.}
+#'   \item{\code{dist}}{distribution: \code{"gaussian"}, \code{"lognormal"},
+#'     \code{"categorical"}, \code{"poisson"}, \code{"binomial"},
+#'     \code{"gamma"}, or \code{"negbinomial"}.}
+#'   \item{\code{link}}{link name. Defaults to identity for Gaussian, probit for
+#'     categorical, logit for binomial, and log otherwise. Binomial also allows
+#'     probit and cloglog. Other combinations are not supported.}
+#'   \item{\code{mean}}{optional target founder mean on the observed scale. Calibrates
+#'     a fixed offset using a Gaussian approximation to the underlying founder
+#'     distribution, with one replicate and the central GxE environment.
+#'     For binomial, this is a mean count (between zero and \code{size}).
+#'     For categorical models use \code{p} instead.}
+#'   \item{\code{offset}}{fixed additive shift of the underlying predictor, default 0.
+#'     A nonzero offset cannot be supplied together with \code{mean}.}
+#'   \item{\code{includeVarE}}{include Gaussian error from \code{setVarE} or
+#'     \code{setPheno}? Defaults to TRUE for Gaussian, lognormal, and categorical,
+#'     and FALSE for the conditional sampling distributions.}
+#'   \item{\code{size}}{number of binomial trials (positive integer, default 1), or
+#'     negative binomial size (positive, required). Not used by other distributions.}
+#'   \item{\code{shape}}{positive gamma shape (required for gamma).}
+#'   \item{\code{p}}{categorical probabilities, all positive and summing to 1.
+#'     Converted once to thresholds using the Gaussian founder approximation.
+#'     Supply exactly one of \code{p} and \code{threshold} for categorical models.}
+#'   \item{\code{threshold}}{strictly increasing categorical breaks, including
+#'     \code{-Inf} and \code{Inf}. Intervals are left closed, and categories
+#'     are numbered from 1, as in \code{\link{asCategorical}}.}
+#' }
+#'
+#' @details
+#' For conditional sampling models, let \eqn{x} be the genetic value plus
+#' any GxE contribution and optional Gaussian error. Then
+#' \eqn{\eta = x + offset}, and the inverse link gives the conditional mean
+#' (the success probability for binomial). Poisson variance is its mean;
+#' binomial variance is \eqn{size\,p(1-p)}; gamma variance is
+#' \eqn{\mu^2/shape}; negative binomial variance is \eqn{\mu+\mu^2/size}.
+#' Gaussian error in a count predictor adds heterogeneity beyond the
+#' observation distribution's own sampling variance. It is not required
+#' for Poisson or binomial sampling.
+#'
+#' Gaussian, lognormal, and categorical models retain the existing
+#' transformation semantics. Gaussian returns \eqn{x+offset}; lognormal
+#' returns \eqn{\exp(x+offset)} without another random draw; categorical
+#' thresholds \eqn{x+offset} without another random draw. For lognormal,
+#' \code{link="log"} labels the underlying log scale: it is not the log
+#' of the conditional arithmetic mean. For categorical,
+#' \code{link="probit"} denotes the Gaussian liability model, not a
+#' second Bernoulli draw. A binary categorical model gives 1/2, whereas
+#' \code{dist="binomial", size=1} gives 0/1.
+#'
+#' The \code{mean} in \code{addTrait*} sets the underlying genetic mean;
+#' the \code{mean} here targets the final founder phenotype expectation.
+#' They are not added. For example, genetic mean 2 and Gaussian phenotype
+#' mean 10 calibrate an offset of 8. To specify an additional location of
+#' 10 instead, use \code{offset=10}, giving phenotype expectation 12 with
+#' identity mapping. For nonlinear links, inverse-link transformation and
+#' averaging generally do not commute: the observed expectation depends
+#' on underlying variation as well as its mean. For categories use target
+#' probabilities \code{p}; for Bernoulli 0/1 outcomes, \code{mean} itself
+#' is the target success probability.
+#'
+#' Calibration assumes underlying founder values are Gaussian with mean
+#' \eqn{m} and variance \eqn{v}. For a log-scale target \eqn{M}, the
+#' offset is \eqn{\log(M)-m-v/2}. Categorical breaks are Gaussian quantiles.
+#' Binomial calibration integrates inverse-link probabilities over this
+#' Gaussian distribution (analytically for probit). Finite, non-Gaussian
+#' founder populations need not realize targets exactly. Calibration of
+#' models using Gaussian error requires a finite \code{setVarE} setting.
+#'
+#' Parameters remain fixed across generations, changes to \code{setVarE},
+#' \code{rescaleTraits}, and replacement of \code{founderPop}. Call
+#' \code{setPhenoModel} again to explicitly recalibrate. Replacing a trait
+#' with \code{switchTrait} clears that trait's model; removing traits
+#' removes their models and preserves the alignment of the remaining ones.
+#'
+#' The \code{h2} and \code{H2} arguments of \code{setVarE} and
+#' \code{setPheno} are supported only for Gaussian identity phenotype models
+#' with Gaussian error enabled. Non-Gaussian heritability conversion is deferred.
+#' Genetic variances and Gaussian error covariances remain underlying-scale
+#' quantities. They are not observed-scale heritabilities
+#' or correlations. \code{reps} only divides Gaussian error variance; it
+#' does not average independent observations from a sampling distribution.
+#' Conditional observation draws are independent across individuals and
+#' traits given their predictors. Use \code{finalizePheno} for custom models.
+#' Existing \code{asLogNormal}, \code{asPoisson}, and \code{asCategorical}
+#' functions remain available as explicit low-level transformations.
+#'
+#' @return The SimParam object, invisibly.
+#' @examples
+#' founderPop = quickHaplo(nInd=100, nChr=1, segSites=20)
+#' SP = SimParam$new(founderPop)
+#' \dontshow{SP$nThreads = 1L}
+#' SP$addTraitA(20, mean=c(0, 0), var=c(1, 1))
+#' SP$setVarE(varE=c(1, 1))
+#' SP$setPhenoModel(trait=1, dist="poisson", link="log", mean=10)
+#' SP$setPhenoModel(trait=2, dist="categorical", p=c(0.2, 0.5, 0.3))
+#' pop = newPop(founderPop, simParam=SP)
+#' pop = setPheno(pop, simParam=SP)
+#' SP$getPhenoModel(1)
+#' SP$clearPhenoModel()
+#'
+#' @seealso \code{\link{SimParam}}, \code{\link{setPheno}},
+#' \code{\link[=SimParam-getPhenoModel]{getPhenoModel}},
+#' \code{\link[=SimParam-clearPhenoModel]{clearPhenoModel}}
+#' @name SimParam-setPhenoModel
+#' @aliases SimParam$setPhenoModel
+NULL
+
+#' Inspect stored phenotype models
+#'
+#' @description Returns a list of stored models, in the requested trait order.
+#' An unconfigured trait has a NULL entry and uses the usual Gaussian phenotype
+#' calculation. Each model contains its distribution, link, fixed parameters,
+#' requested targets, and calibration reference moments (if calibrated).
+#' Editing the returned list does not change the SimParam object.
+#' @eval .simParamUsage("getPhenoModel")
+#' @section Arguments:
+#' \describe{
+#'   \item{\code{trait}}{trait indices or names; NULL returns all traits.}
+#' }
+#'
+#' @return A list, including for a single trait.
+#' @seealso \code{\link{SimParam}},
+#' \code{\link[=SimParam-setPhenoModel]{setPhenoModel}}
+#' @name SimParam-getPhenoModel
+#' @aliases SimParam$getPhenoModel
+NULL
+
+#' Clear phenotype observation models
+#'
+#' @description Restores the usual Gaussian phenotype calculation for the
+#' selected traits on subsequent phenotype generation. Existing population
+#' records are unchanged.
+#' @eval .simParamUsage("clearPhenoModel")
+#' @section Arguments:
+#' \describe{
+#'   \item{\code{trait}}{trait indices or names; NULL clears all traits.}
+#' }
+#'
+#' @return The SimParam object, invisibly.
+#' @seealso \code{\link{SimParam}},
+#' \code{\link[=SimParam-setPhenoModel]{setPhenoModel}}
+#' @name SimParam-clearPhenoModel
+#' @aliases SimParam$clearPhenoModel
 NULL

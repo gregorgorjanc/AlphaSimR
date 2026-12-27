@@ -1,5 +1,21 @@
 # AlphaSimR 3.0.2.9022
 
+## Phenotype models (work in progress)
+
+* Added `SimParam$setPhenoModel()` to store per-trait distributions, links,
+  and fixed observation parameters. Models apply automatically in `newPop`
+  and `setPheno` (including hybrid populations), before `finalizePheno`,
+  with optional founder calibration through `mean` (observed phenotype mean)
+  or `p` (category probabilities).
+  Gaussian, lognormal, categorical, Poisson, binomial, gamma, and negative
+  binomial models are supported. Conditional sampling models exclude Gaussian
+  predictor error by default; `includeVarE=TRUE` adds it explicitly. Registering
+  a sampling model changes random-number consumption; simulations without
+  registered models retain their existing behavior. The `h2` and `H2`
+  arguments of `setVarE` and `setPheno` now reject non-Gaussian phenotype
+  models and explicit Gaussian models with Gaussian error disabled.
+  Non-Gaussian heritability conversion is deferred.
+
 ## Changes to results from a seed
 
 * Every simulation that makes crosses, doubled haploids or other progeny gives different results, because the positions of crossovers are sampled with a faster method, as is the first crossover on each arm of a quadrivalent after the first. Their distribution has not changed.
